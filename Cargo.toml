@@ -1,0 +1,47 @@
+[package]
+name = "museek"
+version = "1.3.0"
+edition = "2021"
+description = "Glass music overlay for Spotify and Apple Music (Rust port)"
+build = "build.rs"
+
+[dependencies]
+# UI: egui/eframe pinned to the version this code was written against (the API changes between releases)
+eframe = "=0.29.1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+# networking (blocking: simple, light, no async runtime)
+ureq = { version = "2.10", features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+base64 = "0.22"
+rand = "0.8"
+anyhow = "1"
+webbrowser = "1"
+
+# desktop integration
+global-hotkey = "0.6"
+tray-icon = "0.19"
+winreg = "0.52"
+
+# WinRT (system media transport controls = Apple Music / any player)
+[dependencies.windows]
+version = "0.58"
+features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Media",
+    "Media_Control",
+    "Storage_Streams",
+]
+
+[build-dependencies]
+winres = "0.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

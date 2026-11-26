@@ -1,18 +1,8 @@
-# build output
-bin/
-obj/
-publish/
-.vs/
-*.user
-
-# YOUR private files - never commit these (they hold your logins / keys)
+/target
 settings.json
 .spotify_cache
 .env
-crash_log.txt
 museek_log.txt
-
-# updater leftovers
-Museek.update.tmp
+crash_log.txt
 *.old
-Museek.exe
+Museek.update.tmp
