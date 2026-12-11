@@ -6,7 +6,7 @@ use super::welcome::Welcome;
 use super::{MuseekApp, Snap};
 use crate::hub::Cmd;
 use crate::settings::{default_hotkeys, Settings};
-use crate::{looks, sys, updater, util};
+use crate::{eq, looks, sys, updater, util};
 use eframe::egui::{self, Align2, Color32, Context, Painter, Pos2, Rect, Rounding, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2, ViewportCommand};
 
 const ACCENTS: [&str; 8] = ["#8B5CF6", "#06B6D4", "#EC4899", "#1DB954", "#F97316", "#3B82F6", "#EF4444", "#EAB308"];
@@ -218,6 +218,7 @@ impl MuseekApp {
                 self.cz_card(ui, s, t, snap);
                 self.cz_panels(ui, s, t);
                 self.cz_appearance(ui, s, t);
+                self.cz_sound(ui, s, t, snap);
                 self.cz_access(ctx, ui, s, t);
                 self.cz_behaviour(ui, s, t);
                 self.cz_hotkeys(ui, s, t);
@@ -256,15 +257,24 @@ impl MuseekApp {
     fn cz_account(&mut self, ui: &mut Ui, s: &mut Settings, t: &Theme, snap: &Snap) {
         let mut open = self.is_open("account");
         card(ui, t, "Account & sign-in", &mut open, |ui| {
-            let current = if s.music_source == "windows" { "windows" } else { "spotify" };
-            if let Some(k) = chips_row(ui, t, &[("spotify", "Spotify"), ("windows", "Apple Music / Windows media")], current) {
+            let current = match s.music_source.as_str() {
+                "windows" => "windows",
+                "local" => "local",
+                _ => "spotify",
+            };
+            if let Some(k) = chips_row(ui, t, &[("spotify", "Spotify"), ("windows", "Apple Music / Windows media"), ("local", "Built-in player")], current) {
+                if k == "local" {
+                    self.tab = super::Tab::Player;
+                }
                 s.music_source = k;
                 self.commit(s);
                 self.send(Cmd::SourceChanged);
             }
             ui.add_space(6.0);
 
-            if s.music_source == "windows" {
+            if s.music_source == "local" {
+                hint(ui, t, "Plays your own music files (mp3, flac, wav, ogg, m4a, aac) and free music from the Audius catalog. No account needed. Open the Player tab to add a folder or search.");
+            } else if s.music_source == "windows" {
                 hint(ui, t, "Follows the Apple Music app for Windows (or its website in Edge/Chrome), YouTube Music, iTunes, VLC… No queue, search or likes.");
                 ui.add_space(4.0);
                 hint(ui, t, "Only follow this app (optional)");
@@ -304,6 +314,48 @@ impl MuseekApp {
                 }
             }
 
+            if s.music_source == "spotify" {
+                ui.add_space(6.0);
+                hint(ui, t, "How should Spotify play?");
+                let kind = s.spotify_engine_kind();
+                let mut items: Vec<(&str, &str)> = vec![("web", "Official player"), ("remote", "Other device")];
+                if crate::native::AVAILABLE {
+                    items.push(("native", "Native (unofficial)"));
+                }
+                if let Some(k) = chips_row(ui, t, &items, kind) {
+                    if k == "native" && !s.native_consent {
+                        self.native_confirm = true;
+                    } else {
+                        s.spotify_engine = k.clone();
+                        s.spotify_in_app = k != "remote";
+                        self.commit(s);
+                        self.send(Cmd::SourceChanged);
+                    }
+                }
+                if !crate::native::AVAILABLE {
+                    hint(ui, t, "The native player isn't part of this build (build with --features native-spotify).");
+                }
+                if self.native_confirm {
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(crate::native::WARNING).size(11.0).color(egui::Color32::from_rgb(0xFB, 0xBF, 0x24)));
+                    ui.horizontal(|ui| {
+                        if pill_button(ui, t, "I understand — enable it", true).clicked() {
+                            s.native_consent = true;
+                            s.spotify_engine = "native".into();
+                            s.spotify_in_app = true;
+                            self.native_confirm = false;
+                            self.commit(s);
+                            self.send(Cmd::SourceChanged);
+                        }
+                        if pill_button(ui, t, "Cancel", false).clicked() {
+                            self.native_confirm = false;
+                        }
+                    });
+                }
+                if kind == "web" {
+                    toggle_row(ui, t, "Use Museek's hidden engine (no browser)", Some("Off = a browser tab plays the audio"), &mut s.spotify_embedded);
+                }
+            }
             ui.add_space(8.0);
             hint(ui, t, if s.gemini_api_key_protected.is_empty() { "Gemini API key (optional — chatbot and mood requests)" } else { "Gemini key saved. Paste a new one to replace it." });
             let r = ui.add(TextEdit::singleline(&mut self.gemini_input).password(true).hint_text("aistudio.google.com/apikey").desired_width(f32::INFINITY).margin(Vec2::new(8.0, 6.0)));
@@ -326,14 +378,16 @@ impl MuseekApp {
         let mut open = self.is_open("card");
         card(ui, t, "Now playing card", &mut open, |ui| {
             toggle_row(ui, t, "Album art", None, &mut s.show_art);
-            toggle_row(ui, t, "\"Now playing\" label", None, &mut s.show_now_playing_label);
             toggle_row(ui, t, "Artist name", None, &mut s.show_artist_name);
             toggle_row(ui, t, "Album name", None, &mut s.show_album);
             toggle_row(ui, t, "Progress bar", Some("Click it to seek"), &mut s.show_progress);
             toggle_row(ui, t, "Time labels", None, &mut s.show_time_text);
             toggle_row(ui, t, "Playback controls", None, &mut s.show_controls);
-            toggle_row(ui, t, "Shuffle button", None, &mut s.show_shuffle_button);
-            toggle_row(ui, t, "Repeat button", None, &mut s.show_repeat_button);
+            let mut both = s.show_shuffle_button || s.show_repeat_button;
+            if toggle_row(ui, t, "Shuffle & repeat buttons", None, &mut both) {
+                s.show_shuffle_button = both;
+                s.show_repeat_button = both;
+            }
             toggle_row(ui, t, "Like button", if snap.caps.like { None } else { Some("Spotify only") }, &mut s.show_like_button);
             toggle_row(ui, t, "Status bar at the bottom", None, &mut s.show_footer);
         });
@@ -347,6 +401,7 @@ impl MuseekApp {
             toggle_row(ui, t, "Mini view", Some("Hides tabs and status bar (double-click the title bar)"), &mut s.compact_mode);
             toggle_row(ui, t, "Lyrics", None, &mut s.lyrics_enabled);
             toggle_row(ui, t, "Chat (Gemini)", None, &mut s.chatbot_enabled);
+            toggle_row(ui, t, "Visuals tab", Some("Animated spectrum"), &mut s.show_visuals_tab);
             hint(ui, t, "With the tab panel off, use the tray menu → Customize to get back here.");
         });
         self.open.insert("panels", open);
@@ -400,6 +455,35 @@ impl MuseekApp {
         self.open.insert("appearance", open);
     }
 
+    fn cz_sound(&mut self, ui: &mut Ui, s: &mut Settings, t: &Theme, snap: &Snap) {
+        let mut open = self.is_open("sound");
+        card(ui, t, "Sound", &mut open, |ui| {
+            if snap.caps.volume {
+                let current = snap.track.as_ref().and_then(|x| x.volume).unwrap_or(50) as f32;
+                let mut v = self.vol_drag.unwrap_or(current);
+                let (changed, done) = slider_row(ui, t, "Volume", &mut v, 0.0, 100.0, &|x| format!("{}%", x as i32));
+                if changed {
+                    self.vol_drag = Some(v);
+                }
+                if done {
+                    self.send(Cmd::SetVolume(v as u32));
+                    self.vol_drag = None;
+                }
+            } else if snap.caps.volume_keys {
+                hint(ui, t, "Volume follows Windows: scroll over the song card or use the volume hotkeys.");
+            }
+            ui.add_space(4.0);
+            hint(ui, t, "Sound preset — system-wide, needs the free Equalizer APO");
+            if let Some(k) = chips_row(ui, t, &eq::PRESETS, &s.eq_preset) {
+                s.eq_preset = k.clone();
+                self.send(Cmd::ApplyEq(k));
+            }
+            let msg = if !snap.eq_msg.is_empty() { snap.eq_msg.clone() } else if eq::installed() { "Equalizer APO detected.".to_string() } else { "Equalizer APO isn't installed.".to_string() };
+            hint(ui, t, &msg);
+        });
+        self.open.insert("sound", open);
+    }
+
     fn cz_access(&mut self, ctx: &Context, ui: &mut Ui, s: &mut Settings, t: &Theme) {
         let mut open = self.is_open("access");
         card(ui, t, "Accessibility", &mut open, |ui| {
@@ -428,6 +512,7 @@ impl MuseekApp {
             toggle_row(ui, t, "Always on top", None, &mut s.always_on_top);
             toggle_row(ui, t, "Scroll wheel changes volume", Some("Over the now-playing card"), &mut s.wheel_volume);
             toggle_row(ui, t, "Efficiency mode", Some("Lower priority + efficiency cores"), &mut s.efficiency_mode);
+            toggle_row(ui, t, "Hide while a full-screen app is in front", Some("Games and full-screen videos"), &mut s.hide_in_fullscreen);
             toggle_row(ui, t, "Hide when nothing is playing", None, &mut s.auto_hide_when_idle);
             let mut auto = sys::autostart_enabled();
             if toggle_row(ui, t, "Start with Windows", None, &mut auto) {

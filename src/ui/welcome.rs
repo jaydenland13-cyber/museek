@@ -2,7 +2,7 @@
 //! Later starts: a short "Welcome back" screen that continues by itself after 3 seconds once you're signed in.
 use super::customize::look_preview;
 use super::draw::*;
-use super::{MuseekApp, Snap};
+use super::{MuseekApp, Snap, Tab};
 use crate::hub::Cmd;
 use crate::settings::Settings;
 use crate::{looks, sys, updater};
@@ -23,6 +23,7 @@ pub struct Welcome {
     pub gemini: String,
     pub ready_since: Option<Instant>,
     pub auto_stopped: bool,
+    pub native_confirm: bool,
 }
 
 impl Welcome {
@@ -35,6 +36,7 @@ impl Welcome {
             gemini: String::new(),
             ready_since: None,
             auto_stopped: false,
+            native_confirm: false,
         }
     }
 }
@@ -120,6 +122,7 @@ impl MuseekApp {
                 } else {
                     self.welcome_returning(ui, ctx, s, snap, &mut w, area, &mut close);
                 }
+                self.native_overlay(ui, s, &mut w, full);
             });
             if ctx.input(|i| i.viewport().close_requested()) {
                 close = true;
@@ -136,11 +139,65 @@ impl MuseekApp {
                     self.tour = Some(0);
                 }
             }
+            if s.music_source == "local" {
+                self.tab = Tab::Player;
+            }
             self.commit(s);
             self.send(Cmd::SourceChanged);
             self.client_id_input = s.spotify_client_id.clone();
         } else {
             self.welcome = Some(w);
+        }
+    }
+
+    /// "How should Spotify play?" — official player / other device / (when built in) the unofficial native player.
+    fn engine_picker(&mut self, ui: &mut Ui, s: &mut Settings, w: &mut Welcome, x: f32, y: f32, width: f32) {
+        text(ui.painter(), Pos2::new(x, y), Align2::LEFT_TOP, "How should Spotify play?", 12.0, DIM, false);
+        let mut items: Vec<(&str, &str)> = vec![("web", "Official player"), ("remote", "Other device")];
+        if crate::native::AVAILABLE {
+            items.push(("native", "Native (unofficial)"));
+        }
+        let n = items.len() as f32;
+        let gap = 8.0;
+        let bw = (width - gap * (n - 1.0)) / n;
+        let current = s.spotify_engine_kind();
+        for (i, (key, label)) in items.iter().enumerate() {
+            let r = Rect::from_min_size(Pos2::new(x + i as f32 * (bw + gap), y + 20.0), Vec2::new(bw, 30.0));
+            if button(ui, r, label, current == *key, &format!("engine{i}")) {
+                if *key == "native" && !s.native_consent {
+                    w.native_confirm = true;
+                } else {
+                    s.spotify_engine = key.to_string();
+                    s.spotify_in_app = *key != "remote";
+                }
+            }
+        }
+    }
+
+    /// The warning you must accept before the unofficial native player can be turned on.
+    fn native_overlay(&mut self, ui: &mut Ui, s: &mut Settings, w: &mut Welcome, full: Rect) {
+        if !w.native_confirm {
+            return;
+        }
+        ui.interact(full, ui.id().with("native-block"), Sense::click()); // nothing underneath reacts
+        ui.painter().rect_filled(full, 0.0, Color32::from_black_alpha(0xDD));
+        let card = Rect::from_center_size(full.center(), Vec2::new(560.0, 330.0));
+        {
+            let p = ui.painter();
+            p.rect_filled(card, Rounding::same(16.0), Color32::from_rgb(0x14, 0x1B, 0x2E));
+            p.rect_stroke(card, Rounding::same(16.0), Stroke::new(1.0_f32, Color32::from_rgb(0xFB, 0xBF, 0x24)));
+            text(p, Pos2::new(card.left() + 24.0, card.top() + 22.0), Align2::LEFT_TOP, "Native player — please read", 20.0, Color32::WHITE, true);
+        }
+        let _ = paragraph(ui, Pos2::new(card.left() + 24.0, card.top() + 62.0), crate::native::WARNING, 12.5, Color32::from_gray(0xCB), card.width() - 48.0);
+        if button(ui, Rect::from_min_size(Pos2::new(card.left() + 24.0, card.bottom() - 58.0), Vec2::new(210.0, 38.0)), "I understand — enable it", true, "native-ok") {
+            s.native_consent = true;
+            s.spotify_engine = "native".into();
+            s.spotify_in_app = true;
+            s.music_source = "spotify".into();
+            w.native_confirm = false;
+        }
+        if button(ui, Rect::from_min_size(Pos2::new(card.right() - 144.0, card.bottom() - 58.0), Vec2::new(120.0, 38.0)), "Cancel", false, "native-no") {
+            w.native_confirm = false;
         }
     }
 
@@ -188,8 +245,8 @@ impl MuseekApp {
             0 => {
                 text(ui.painter(), Pos2::new(x, area.top() + 10.0), Align2::LEFT_TOP, "Connect your music", 26.0, Color32::WHITE, true);
                 text(ui.painter(), Pos2::new(x, area.top() + 48.0), Align2::LEFT_TOP, "Pick where you listen. You can switch any time in Customize.", 13.0, DIM, false);
-                let cw = (width - 12.0) / 2.0;
-                for (i, (key, title, sub)) in [("spotify", "Spotify", "Queue, search, likes, volume"), ("windows", "Apple Music & others", "Follows what Windows plays — no account")].iter().enumerate() {
+                let cw = (width - 24.0) / 3.0;
+                for (i, (key, title, sub)) in [("spotify", "Spotify", "Queue, likes, volume"), ("windows", "Apple Music", "Follows Windows media"), ("local", "Built-in player", "Your files + free music")].iter().enumerate() {
                     let r = Rect::from_min_size(Pos2::new(x + i as f32 * (cw + 12.0), area.top() + 84.0), Vec2::new(cw, 92.0));
                     let resp = ui.interact(r, ui.id().with(("source", i)), Sense::click());
                     let sel = w.source == *key;
@@ -207,11 +264,14 @@ impl MuseekApp {
                 }
                 let dy = area.top() + 196.0;
                 if w.source == "spotify" {
-                    self.sign_in_block(ui, s, snap, w, x, dy, width);
+                    let after = self.sign_in_block(ui, s, snap, w, x, dy, width);
+                    self.engine_picker(ui, s, w, x, after + 16.0, width);
+                } else if w.source == "local" {
+                    paragraph(ui, Pos2::new(x, dy), "Museek plays music itself — no Spotify or Apple needed. Add a folder of your own songs (mp3, flac, wav, ogg, m4a, aac), or search the free Audius catalog of independent artists. Queue, shuffle, repeat, favourites, lyrics and hotkeys all work.", 12.5, DIM, width);
                 } else {
                     paragraph(ui, Pos2::new(x, dy), "No sign-in needed. Open the Apple Music app (or music.apple.com in your browser), play a song and Museek picks it up. Windows doesn't share the queue, search or likes, so those stay hidden.", 12.5, DIM, width);
                 }
-                let can_continue = w.source == "windows" || snap.user_name.is_some();
+                let can_continue = w.source != "spotify" || snap.user_name.is_some();
                 if w.source == "spotify" && !can_continue && link(ui, Pos2::new(x, nav_y + 10.0), "Skip sign-in for now", DIM, "skip") {
                     w.page = 1;
                 }
@@ -286,9 +346,9 @@ impl MuseekApp {
     fn welcome_returning(&mut self, ui: &mut Ui, ctx: &Context, s: &mut Settings, snap: &Snap, w: &mut Welcome, area: Rect, close: &mut bool) {
         let x = area.left();
         let width = area.width();
-        let no_login = s.music_source == "windows";
+        let no_login = s.music_source == "windows" || s.music_source == "local";
         let ready = no_login || snap.connected;
-        let name = if no_login { Some("Apple Music & others".to_string()) } else { snap.user_name.clone() };
+        let name = if no_login { Some(if s.music_source == "local" { "Built-in player".to_string() } else { "Apple Music & others".to_string() }) } else { snap.user_name.clone() };
 
         let c = Pos2::new(x + 32.0, area.top() + 60.0);
         gradient_circle(ui.painter(), c, 32.0, PURPLE, PINK);
@@ -298,7 +358,7 @@ impl MuseekApp {
         if ready {
             let title = if no_login { "Welcome back".to_string() } else { format!("Welcome back, {}", name.unwrap_or_else(|| "friend".into())) };
             text(ui.painter(), Pos2::new(x, area.top() + 112.0), Align2::LEFT_TOP, &title, 28.0, Color32::WHITE, true);
-            text(ui.painter(), Pos2::new(x, area.top() + 152.0), Align2::LEFT_TOP, if no_login { "Following whatever Windows is playing." } else { "Signed in to Spotify." }, 13.5, DIM, false);
+            text(ui.painter(), Pos2::new(x, area.top() + 152.0), Align2::LEFT_TOP, if no_login { if s.music_source == "local" { "Your own music, built in." } else { "Following whatever Windows is playing." } } else { "Signed in to Spotify." }, 13.5, DIM, false);
             if button(ui, Rect::from_min_size(Pos2::new(x, area.top() + 192.0), Vec2::new(150.0, 40.0)), "Continue", true, "continue") {
                 *close = true;
             }

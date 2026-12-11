@@ -74,16 +74,15 @@ impl MuseekApp {
     // ================================================================================ Lyrics ====
     pub fn tab_lyrics(&mut self, ui: &mut Ui, _s: &mut Settings, t: &Theme, snap: &Snap, rect: Rect) {
         let p = ui.painter().clone();
-        text(&p, Pos2::new(rect.left() + 2.0, rect.top() + 2.0), Align2::LEFT_TOP, "♪ Auto-synced lyrics", 12.0, t.pink, false);
-        let tog = Rect::from_min_size(Pos2::new(rect.right() - 118.0, rect.top()), Vec2::new(118.0, 22.0));
+        let tog = Rect::from_min_size(Pos2::new(rect.right() - 96.0, rect.top()), Vec2::new(96.0, 20.0));
         let resp = ui.interact(tog, ui.id().with("lyr-auto"), Sense::click());
         p.rect_filled(tog, Rounding::same(11.0), if self.lyrics_auto { t.accent } else { t.card });
-        text(&p, tog.center(), Align2::CENTER_CENTER, if self.lyrics_auto { "Auto-scroll: ON" } else { "Auto-scroll: OFF" }, 10.0, if self.lyrics_auto { t.on_accent() } else { t.fg_dim }, true);
+        text(&p, tog.center(), Align2::CENTER_CENTER, if self.lyrics_auto { "Auto-scroll ✓" } else { "Auto-scroll" }, 10.0, if self.lyrics_auto { t.on_accent() } else { t.fg_dim }, true);
         if resp.clicked() {
             self.lyrics_auto = !self.lyrics_auto;
         }
 
-        let area = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 30.0), rect.right_bottom());
+        let area = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 24.0), rect.right_bottom());
         let centre = |msg: &str| {
             text(&p, Pos2::new(area.center().x, area.top() + 40.0), Align2::CENTER_TOP, msg, 12.0, t.fg_faint, false);
         };
@@ -139,7 +138,7 @@ impl MuseekApp {
             ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if snap.chat.is_empty() {
-                    ui.label(RichText::new("Ask me anything about the song, the artist, or for recommendations.\n\nTry “play something chill” (Spotify) — Gemini picks songs and queues them.").size(12.5).color(t.fg_faint));
+                    ui.label(RichText::new("Ask about the song or the artist.\nTry “play something chill”.").size(12.5).color(t.fg_faint));
                 }
                 for line in &snap.chat {
                     let color = if line.starts_with("You:") { t.accent } else { t.fg };

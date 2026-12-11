@@ -2,14 +2,20 @@
 #![allow(dead_code)]
 //! Museek (Rust): a glass music overlay for Spotify and Apple Music (via Windows media controls).
 mod art;
+mod audio;
+mod audius;
 mod chat;
+mod embedded;
 mod eq;
 mod hub;
+mod local;
 mod looks;
+mod native;
 mod lyrics;
 mod model;
 mod settings;
 mod spotify;
+mod spplayer;
 mod sys;
 mod ui;
 mod updater;
@@ -19,6 +25,15 @@ mod winmedia;
 use eframe::egui;
 
 fn main() -> eframe::Result<()> {
+    // helper-process mode: the hidden Spotify engine (see embedded.rs). Must come before everything else.
+    {
+        let a: Vec<String> = std::env::args().collect();
+        if let Some(i) = a.iter().position(|x| x == "--spotify-engine") {
+            let url = a.get(i + 1).cloned().unwrap_or_default();
+            let parent = a.get(i + 2).and_then(|p| p.parse::<u32>().ok()).unwrap_or(0);
+            embedded::run_child(url, parent);
+        }
+    }
     util::init_log();
 
     // after an update the old process is still shutting down: wait for it before taking the single-instance lock

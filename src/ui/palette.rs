@@ -75,7 +75,8 @@ fn build_items(s: &Settings, snap: &Snap, query: &str) -> Vec<Item> {
     all.push(it("Customize…", "Overlay", "settings options", Act::Customize));
     all.push(it("Lock position (click-through)", "Overlay", "ghost", Act::Lock));
     all.push(it("Always on top: on / off", "Overlay", "pin float", Act::Pin));
-    all.push(it("Open Up Next", "Tabs", "queue", Act::Tab(Tab::Queue)));
+    all.push(it("Open Player", "Tabs", "library music files discover", Act::Tab(Tab::Player)));
+    all.push(it("Open Queue", "Tabs", "up next", Act::Tab(Tab::Queue)));
     all.push(it("Open Lyrics", "Tabs", "words", Act::Tab(Tab::Lyrics)));
     all.push(it("Open Chat", "Tabs", "gemini ask", Act::Tab(Tab::Chat)));
     all.push(it("Open Visuals", "Tabs", "volume equalizer eq", Act::Tab(Tab::Visuals)));
@@ -90,6 +91,7 @@ fn build_items(s: &Settings, snap: &Snap, query: &str) -> Vec<Item> {
     all.push(it("High contrast: on / off", "Accessibility", "", Act::HighContrast));
     all.push(it("Reduce motion: on / off", "Accessibility", "animation", Act::ReduceMotion));
     all.push(it("Music source: Spotify", "Source", "", Act::Source("spotify")));
+    all.push(it("Music source: Built-in player", "Source", "local files own library", Act::Source("local")));
     all.push(it("Music source: Apple Music / Windows media", "Source", "apple itunes youtube", Act::Source("windows")));
     all.push(it("Replay the tour", "Tools", "help tutorial", Act::Tour));
     all.push(it("Check for updates", "Tools", "upgrade version", Act::CheckUpdate));
@@ -249,7 +251,7 @@ impl MuseekApp {
                 s.show_tabs = true;
                 self.tab = Tab::Customize;
             }
-            Act::Lock => sys::set_click_through(!sys::is_locked()),
+            Act::Lock => sys::set_locked(!sys::is_locked(), "command palette"),
             Act::Pin => s.always_on_top = !s.always_on_top,
             Act::Tab(t) => {
                 s.compact_mode = false;
@@ -268,6 +270,9 @@ impl MuseekApp {
             Act::HighContrast => s.high_contrast = !s.high_contrast,
             Act::ReduceMotion => s.reduce_motion = !s.reduce_motion,
             Act::Source(src) => {
+                if src == "local" {
+                    self.tab = Tab::Player;
+                }
                 s.music_source = src.into();
                 self.commit(s);
                 self.send(Cmd::SourceChanged);

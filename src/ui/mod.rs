@@ -5,6 +5,8 @@ pub mod customize;
 pub mod draw;
 pub mod main_view;
 pub mod palette;
+pub mod player;
+pub mod spotify_view;
 pub mod tabs;
 pub mod theme;
 pub mod welcome;
@@ -26,6 +28,7 @@ use tray_icon::{TrayIcon, TrayIconBuilder};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
+    Player,
     Queue,
     Lyrics,
     Chat,
@@ -52,6 +55,19 @@ pub struct Snap {
     pub update: Option<crate::updater::UpdateInfo>,
     pub update_msg: String,
     pub eq_msg: String,
+    pub library: Arc<Vec<LocalTrack>>,
+    pub favorites: Arc<Vec<LocalTrack>>,
+    pub discover: Arc<Vec<LocalTrack>>,
+    pub discover_msg: String,
+    pub library_msg: String,
+    pub sp_results: Arc<Vec<LocalTrack>>,
+    pub sp_liked: Arc<Vec<LocalTrack>>,
+    pub sp_open: Arc<Vec<LocalTrack>>,
+    pub sp_playlists: Arc<Vec<SpPlaylist>>,
+    pub sp_open_name: String,
+    pub sp_msg: String,
+    pub sp_player: String,
+    pub sp_engine: String,
 }
 
 pub struct ResizeDrag {
@@ -97,6 +113,16 @@ pub struct MuseekApp {
     pub chat_len_seen: usize,
     pub vol_drag: Option<f32>,
     pub pending_size: Option<(Vec2, u8)>,
+    pub lock_applied: Option<bool>,
+    pub fg_seen: u64,
+    pub native_confirm: bool,
+    pub hide_applied: Option<bool>,
+    pub player_view: u8,
+    pub player_filter: String,
+    pub discover_input: String,
+    pub sp_search_input: String,
+    pub sp_lib_requested: bool,
+    pub sp_in_playlist: bool,
     _hotkeys: Option<GlobalHotKeyManager>,
     _tray: Option<TrayIcon>,
 }
@@ -117,6 +143,10 @@ impl MuseekApp {
             (s.ui_scale, first, first || s.show_sign_in_on_start, daily, true)
         };
         ctx.set_zoom_factor(zoom);
+        {
+            let c = ctx.clone();
+            sys::set_repaint_hook(Box::new(move || c.request_repaint()));
+        }
 
         let hotkeys = setup_hotkeys(&store, &shared, &tx, &ctx);
         let tray = if tray_ok { setup_tray(&store, &shared, &tx, &ctx) } else { None };
@@ -139,7 +169,7 @@ impl MuseekApp {
             store,
             shared,
             tx,
-            tab: Tab::Queue,
+            tab: if s.music_source == "local" { Tab::Player } else { Tab::Queue },
             art_tex: None,
             art_rev: u64::MAX,
             glow: [0x8B, 0x5C, 0xF6],
@@ -168,6 +198,16 @@ impl MuseekApp {
             chat_len_seen: 0,
             vol_drag: None,
             pending_size: None,
+            lock_applied: None,
+            fg_seen: 0,
+            native_confirm: false,
+            hide_applied: None,
+            player_view: 0,
+            player_filter: String::new(),
+            discover_input: String::new(),
+            sp_search_input: String::new(),
+            sp_lib_requested: false,
+            sp_in_playlist: false,
             _hotkeys: hotkeys,
             _tray: tray,
         };
@@ -208,6 +248,19 @@ impl MuseekApp {
             update: sh.update.clone(),
             update_msg: sh.update_msg.clone(),
             eq_msg: sh.eq_msg.clone(),
+            library: sh.library.clone(),
+            favorites: sh.favorites.clone(),
+            discover: sh.discover.clone(),
+            discover_msg: sh.discover_msg.clone(),
+            library_msg: sh.library_msg.clone(),
+            sp_results: sh.sp_results.clone(),
+            sp_liked: sh.sp_liked.clone(),
+            sp_open: sh.sp_open.clone(),
+            sp_playlists: sh.sp_playlists.clone(),
+            sp_open_name: sh.sp_open_name.clone(),
+            sp_msg: sh.sp_msg.clone(),
+            sp_player: sh.sp_player.clone(),
+            sp_engine: sh.sp_engine.clone(),
         }
     }
 
@@ -270,6 +323,27 @@ impl eframe::App for MuseekApp {
         if self.efficiency_applied != Some(s.efficiency_mode) {
             sys::efficiency_mode(s.efficiency_mode);
             self.efficiency_applied = Some(s.efficiency_mode);
+        }
+        // focus moved to another app (a game…): drop anything half-done and re-apply the window state, then redraw
+        let epoch = sys::fg_epoch();
+        if epoch != self.fg_seen {
+            self.fg_seen = epoch;
+            self.resize = None;
+            self.vol_drag = None;
+            self.typing = false;
+            self.lock_applied = None;
+            sys::allow_focus(false);
+            ctx.request_repaint();
+        }
+        if self.hide_applied != Some(s.hide_in_fullscreen) {
+            sys::set_hide_in_fullscreen(s.hide_in_fullscreen);
+            self.hide_applied = Some(s.hide_in_fullscreen);
+        }
+        // click-through: always follows the single lock flag, whoever changed it (button, hotkey, tray, palette)
+        let locked = sys::is_locked();
+        if self.lock_applied != Some(locked) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(locked));
+            self.lock_applied = Some(locked);
         }
         let zoom = s.ui_scale.clamp(0.7, 1.6);
         if (zoom - self.zoom_applied).abs() > 0.001 {
@@ -438,7 +512,7 @@ fn dispatch(name: &str, store: &Arc<Store>, shared: &SharedRef, tx: &Sender<Cmd>
         }
         "show" => sys::set_visible(true),
         "hide" => sys::set_visible(false),
-        "toggle_lock" => sys::set_click_through(!sys::is_locked()),
+        "toggle_lock" => sys::set_locked(!sys::is_locked(), "hotkey or tray menu"),
         "quit" => {
             store.write_now();
             std::process::exit(0);

@@ -1,5 +1,5 @@
 //! Spotify Web API over plain blocking HTTP. Sign-in uses PKCE (no client secret) with a one-shot local callback server.
-use crate::model::{QueueItem, Track};
+use crate::model::{LocalTrack, QueueItem, SpPlaylist, Track};
 use crate::util;
 use anyhow::{anyhow, bail, Result};
 use base64::Engine;
@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const REDIRECT: &str = "http://127.0.0.1:8888/callback";
-const SCOPES: &str = "user-read-currently-playing user-read-playback-state user-modify-playback-state user-read-recently-played user-library-read user-library-modify";
+const SCOPES: &str = "user-read-currently-playing user-read-playback-state user-modify-playback-state user-read-recently-played user-library-read user-library-modify streaming user-read-email user-read-private playlist-read-private playlist-read-collaborative";
 
 /// Also reads the token cache written by the C# build (PascalCase keys), so existing logins keep working.
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -66,6 +66,20 @@ impl Spotify {
 
     pub fn is_signed_in(&self) -> bool {
         self.token.is_some()
+    }
+
+    /// Logins made before in-app playback existed lack the "streaming" permission: one new sign-in fixes that.
+    pub fn has_streaming_scope(&self) -> bool {
+        self.token.as_ref().map_or(false, |t| t.scope.split_whitespace().any(|s| s == "streaming"))
+    }
+
+    /// A token with at least `min_secs` of life left (refreshed if needed) — handed to the in-app player page.
+    pub fn fresh_token(&mut self, min_secs: i64) -> Option<(String, i64)> {
+        let near = self.token.as_ref().map_or(true, |t| t.access_token.is_empty() || t.expires_at - util::now_unix() < min_secs);
+        if near {
+            let _ = self.refresh();
+        }
+        self.token.as_ref().map(|t| (t.access_token.clone(), t.expires_at))
     }
 
     pub fn set_token(&mut self, t: Token) {
@@ -246,6 +260,62 @@ impl Spotify {
         Ok(Some(label))
     }
 
+    // -------------------------------------------------------------- browse & start playback ----
+    pub fn search_tracks(&mut self, query: &str) -> Result<Vec<LocalTrack>> {
+        let Some(v) = self.call("GET", "/v1/search", &[("q", query), ("type", "track"), ("limit", "20")], None)? else { return Ok(Vec::new()) };
+        Ok(v["tracks"]["items"].as_array().map(|a| a.iter().filter_map(track_item).collect()).unwrap_or_default())
+    }
+
+    pub fn liked_tracks(&mut self) -> Result<Vec<LocalTrack>> {
+        let Some(v) = self.call("GET", "/v1/me/tracks", &[("limit", "50")], None)? else { return Ok(Vec::new()) };
+        Ok(v["items"].as_array().map(|a| a.iter().filter_map(|i| track_item(&i["track"])).collect()).unwrap_or_default())
+    }
+
+    pub fn playlists(&mut self) -> Result<Vec<SpPlaylist>> {
+        let Some(v) = self.call("GET", "/v1/me/playlists", &[("limit", "50")], None)? else { return Ok(Vec::new()) };
+        Ok(v["items"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|p| {
+                        Some(SpPlaylist {
+                            id: p["id"].as_str()?.to_string(),
+                            name: p["name"].as_str().unwrap_or("Playlist").to_string(),
+                            uri: p["uri"].as_str()?.to_string(),
+                            total: p["tracks"]["total"].as_u64().or_else(|| p["items"]["total"].as_u64()).unwrap_or(0),
+                            owner: p["owner"]["display_name"].as_str().unwrap_or("").to_string(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    pub fn playlist_tracks(&mut self, id: &str) -> Result<Vec<LocalTrack>> {
+        let Some(v) = self.call("GET", &format!("/v1/playlists/{id}/tracks"), &[("limit", "50")], None)? else { return Ok(Vec::new()) };
+        Ok(v["items"].as_array().map(|a| a.iter().filter_map(|i| track_item(&i["track"])).collect()).unwrap_or_default())
+    }
+
+    /// Start playback: `uris` (a list to play from the first), or a `context` (playlist / album) optionally from `offset`.
+    /// With a `device` (Museek's in-app player) the playback moves there.
+    pub fn play(&mut self, device: Option<&str>, uris: Vec<String>, context: Option<&str>, offset: Option<&str>) -> Result<()> {
+        let mut body = serde_json::Map::new();
+        if !uris.is_empty() {
+            body.insert("uris".into(), json!(uris));
+        }
+        if let Some(c) = context {
+            body.insert("context_uri".into(), json!(c));
+        }
+        if let Some(o) = offset {
+            body.insert("offset".into(), json!({ "uri": o }));
+        }
+        let query: Vec<(&str, &str)> = match device {
+            Some(d) => vec![("device_id", d)],
+            None => Vec::new(),
+        };
+        self.call("PUT", "/v1/me/player/play", &query, Some(Value::Object(body))).map(|_| ())
+    }
+
     // ------------------------------------------------------------------------ likes ----
     pub fn is_saved(&mut self, id: &str) -> bool {
         matches!(self.call("GET", "/v1/me/tracks/contains", &[("ids", id)], None), Ok(Some(v)) if v[0].as_bool() == Some(true))
@@ -253,6 +323,24 @@ impl Spotify {
     pub fn set_saved(&mut self, id: &str, saved: bool) -> Result<()> {
         self.call(if saved { "PUT" } else { "DELETE" }, "/v1/me/tracks", &[("ids", id)], None).map(|_| ())
     }
+}
+
+fn track_item(t: &Value) -> Option<LocalTrack> {
+    let uri = t["uri"].as_str()?;
+    if t["type"].as_str().map_or(false, |x| x != "track") {
+        return None;
+    }
+    let artists: Vec<&str> = t["artists"].as_array().map(|a| a.iter().filter_map(|x| x["name"].as_str()).collect()).unwrap_or_default();
+    Some(LocalTrack {
+        id: uri.to_string(),
+        title: t["name"].as_str().unwrap_or("").to_string(),
+        artist: artists.join(", "),
+        album: t["album"]["name"].as_str().unwrap_or("").to_string(),
+        duration_ms: t["duration_ms"].as_u64().unwrap_or(0),
+        path: None,
+        stream_id: None,
+        art_url: t["album"]["images"][1]["url"].as_str().or_else(|| t["album"]["images"][0]["url"].as_str()).map(|s| s.to_string()),
+    })
 }
 
 fn random_string(n: usize) -> String {

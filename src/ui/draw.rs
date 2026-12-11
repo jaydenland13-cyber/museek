@@ -183,16 +183,22 @@ pub fn icon(p: &Painter, ic: Icon, c: Pos2, s: f32, color: Color32) {
             }
         }
         Icon::Lock | Icon::Unlock => {
-            let body = Rect::from_center_size(Pos2::new(c.x, c.y + s * 0.12), Vec2::new(s * 0.5, s * 0.36));
+            let open = ic == Icon::Unlock;
+            let body = Rect::from_center_size(Pos2::new(c.x, c.y + s * 0.16), Vec2::new(s * 0.56, s * 0.38));
             p.rect_filled(body, Rounding::same(s * 0.06), color);
-            let arc: Vec<Pos2> = (0..=16)
-                .map(|i| {
-                    let a = PI + i as f32 / 16.0 * PI;
-                    let shift = if ic == Icon::Unlock { s * 0.12 } else { 0.0 };
-                    Pos2::new(c.x + shift + a.cos() * s * 0.17, body.top() + a.sin().min(0.0) * s * 0.2)
-                })
-                .collect();
-            p.add(Shape::line(arc, st));
+            let r = s * 0.17;
+            // closed: the shackle goes down into the body on both sides; open: lifted, and only the left leg stays attached
+            let lift = if open { s * 0.2 } else { s * 0.06 };
+            let arc_cy = body.top() - lift;
+            let mut pts: Vec<Pos2> = vec![Pos2::new(c.x - r, body.top())];
+            for i in 0..=14 {
+                let a = PI + i as f32 / 14.0 * PI;
+                pts.push(Pos2::new(c.x + a.cos() * r, arc_cy + a.sin() * r));
+            }
+            if !open {
+                pts.push(Pos2::new(c.x + r, body.top()));
+            }
+            p.add(Shape::line(pts, st));
         }
         Icon::Pin => {
             p.circle_stroke(c, s * 0.26, st);

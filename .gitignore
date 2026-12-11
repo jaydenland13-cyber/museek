@@ -1,8 +1,16 @@
+# build output
 /target
+
+# your personal data and logins — NEVER commit these
 settings.json
 .spotify_cache
 .env
+library.json
+favorites.json
+spotify-native/
 museek_log.txt
 crash_log.txt
+
+# updater leftovers
 *.old
 Museek.update.tmp

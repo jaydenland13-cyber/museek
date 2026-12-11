@@ -49,7 +49,7 @@ fn np_height(s: &Settings, t: &Theme) -> f32 {
     let art = if t.compact { 64.0 } else { 84.0 };
     let mut h = pad_t + if s.show_art { art } else { 62.0 };
     if s.show_progress {
-        h += 18.0 + t.progress_h + if s.show_time_text { 5.0 + 14.0 } else { 0.0 };
+        h += 14.0 + t.progress_h + if s.show_time_text { 5.0 + 14.0 } else { 0.0 };
     }
     if s.show_controls {
         h += 6.0 + 52.0 + 4.0;
@@ -94,17 +94,32 @@ impl MuseekApp {
             }
         }
 
+        let locked = sys::is_locked();
         self.draw_background(ui, t, full);
-        self.draw_title(ctx, ui, s, t, lay.title);
-        self.draw_now_playing(ctx, ui, s, t, snap, lay.np);
-        if let (Some(tabs), Some(content)) = (lay.tabs, lay.content) {
-            self.draw_tabs(ui, s, t, tabs);
-            self.draw_content(ctx, ui, s, t, snap, content);
+        self.draw_title(ctx, ui, s, t, lay.title, locked);
+        // while locked nothing below the title bar reacts to the mouse (even if click-through were to fail)
+        ui.add_enabled_ui(!locked, |ui| {
+            self.draw_now_playing(ctx, ui, s, t, snap, lay.np);
+            if let (Some(tabs), Some(content)) = (lay.tabs, lay.content) {
+                self.draw_tabs(ui, s, t, tabs);
+                self.draw_content(ctx, ui, s, t, snap, content);
+            }
+            if let Some(f) = lay.footer {
+                self.draw_footer(ui, s, t, snap, f);
+            }
+            self.handle_resize(ctx, ui, full, lay.auto_height.is_none());
+        });
+        if locked {
+            let p = ui.painter();
+            p.rect_filled(full, Rounding::same(t.radius), Color32::from_black_alpha(0x38));
+            let hk = s.hotkeys.get("toggle_lock").map(|c| pretty_key(c)).unwrap_or_else(|| "the lock hotkey".into());
+            let msg = format!("Locked  ·  press {hk} to unlock");
+            let w = text_width(p, &msg, 11.5, true) + 28.0;
+            let strip = Rect::from_center_size(Pos2::new(full.center().x, full.bottom() - 22.0), Vec2::new(w, 26.0));
+            p.rect_filled(strip, Rounding::same(13.0), Color32::from_rgba_unmultiplied(0, 0, 0, 0xCC));
+            p.rect_stroke(strip, Rounding::same(13.0), Stroke::new(1.0_f32, t.accent));
+            text(p, strip.center(), Align2::CENTER_CENTER, &msg, 11.5, Color32::WHITE, true);
         }
-        if let Some(f) = lay.footer {
-            self.draw_footer(ui, s, t, snap, f);
-        }
-        self.handle_resize(ctx, ui, full, lay.auto_height.is_none());
         self.draw_tour(ui, s, t, full);
         if self.pending_size.is_none() {
             self.track_geometry(ctx, s, lay.auto_height.is_none());
@@ -127,7 +142,7 @@ impl MuseekApp {
     }
 
     // ============================================================================= title bar ====
-    fn draw_title(&mut self, ctx: &Context, ui: &mut Ui, s: &mut Settings, t: &Theme, rect: Rect) {
+    fn draw_title(&mut self, ctx: &Context, ui: &mut Ui, s: &mut Settings, t: &Theme, rect: Rect, locked: bool) {
         let p = ui.painter().clone();
         p.rect_filled(rect, Rounding { nw: t.radius, ne: t.radius, sw: 0.0, se: 0.0 }, t.title_bar);
         p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, Color32::from_white_alpha(0x1A)));
@@ -135,7 +150,7 @@ impl MuseekApp {
 
         // drag area first, so the buttons on top win the clicks
         let drag_rect = Rect::from_min_max(Pos2::new(rect.left() + 76.0, rect.top()), Pos2::new(rect.right() - 76.0, rect.bottom()));
-        let drag = ui.interact(drag_rect, ui.id().with("titledrag"), Sense::click_and_drag());
+        let drag = ui.interact(drag_rect, ui.id().with("titledrag"), if locked { Sense::hover() } else { Sense::click_and_drag() });
         if drag.drag_started_by(egui::PointerButton::Primary) {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
@@ -154,7 +169,7 @@ impl MuseekApp {
             let c = Pos2::new(rect.left() + 18.0 + i as f32 * 20.0, cy);
             let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(16.0)), ui.id().with(("dot", i)), Sense::click());
             p.circle_filled(c, if resp.hovered() { dot + 1.0 } else { dot }, with_alpha(*col, 0xCC));
-            if resp.clicked() {
+            if resp.clicked() && !locked {
                 match i {
                     0 => sys::set_visible(false),
                     1 => s.compact_mode = !s.compact_mode,
@@ -170,23 +185,17 @@ impl MuseekApp {
         text(&p, Pos2::new(rect.left() + 84.0, cy), Align2::LEFT_CENTER, "♫", 14.0, t.accent, false);
         let bx = rect.left() + 102.0;
         text(&p, Pos2::new(bx, cy), Align2::LEFT_CENTER, "MUSEEK", 11.5, t.fg_dim, true);
-        let badge = Rect::from_min_size(Pos2::new(bx + 58.0, cy - 7.0), Vec2::new(52.0, 14.0));
-        if rect.width() > 330.0 {
-            p.rect_filled(badge, Rounding::same(5.0), t.accent_soft);
-            p.rect_stroke(badge, Rounding::same(5.0), Stroke::new(1.0_f32, t.accent));
-            text(&p, badge.center(), Align2::CENTER_CENTER, "OVERLAY", 8.5, t.fg, true);
-        }
 
         // right side: lock + always-on-top
         let pin = icon_button(ui, t, "pin", Pos2::new(rect.right() - 18.0, cy), 26.0, Icon::Pin, if s.always_on_top { t.accent } else { t.fg_dim });
-        if pin.clicked() {
+        if pin.clicked() && !locked {
             s.always_on_top = !s.always_on_top;
         }
-        let locked = sys::is_locked();
         let lock = icon_button(ui, t, "lock", Pos2::new(rect.right() - 46.0, cy), 26.0, if locked { Icon::Lock } else { Icon::Unlock }, if locked { t.accent } else { t.fg_dim });
         if lock.clicked() {
-            sys::set_click_through(!locked);
+            sys::set_locked(!locked, "title bar lock button");
         }
+        lock.on_hover_text(if locked { "Locked (click-through). Unlock with the hotkey or the tray menu" } else { "Lock position (click-through)" });
     }
 
     // ========================================================================= now playing ====
@@ -254,7 +263,7 @@ impl MuseekApp {
 
         // progress bar (click or drag to seek)
         if s.show_progress {
-            y += 18.0;
+            y += 14.0;
             let bar = Rect::from_min_size(Pos2::new(left, y), Vec2::new(w, t.progress_h));
             let (pos, dur) = track.map_or((0, 0), |x| (position_ms(x, snap.polled_at), x.duration_ms));
             let frac = if dur > 0 { (pos as f32 / dur as f32).clamp(0.0, 1.0) } else { 0.0 };
@@ -333,15 +342,21 @@ impl MuseekApp {
         p.rect_filled(rect, 0.0, t.title_bar);
         p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, Color32::from_white_alpha(0x1A)));
 
-        let mut tabs = vec![(Tab::Queue, "Up Next")];
+        let mut tabs = Vec::new();
+        if s.music_source == "local" || s.music_source == "spotify" {
+            tabs.push((Tab::Player, "Player"));
+        }
+        tabs.push((Tab::Queue, "Queue"));
         if s.lyrics_enabled {
             tabs.push((Tab::Lyrics, "Lyrics"));
         }
         if s.chatbot_enabled {
             tabs.push((Tab::Chat, "Chat"));
         }
-        tabs.push((Tab::Visuals, "Visuals"));
-        tabs.push((Tab::Customize, "Customize"));
+        if s.show_visuals_tab {
+            tabs.push((Tab::Visuals, "Visuals"));
+        }
+        tabs.push((Tab::Customize, "Settings"));
         if !tabs.iter().any(|(tab, _)| *tab == self.tab) {
             self.tab = Tab::Queue;
         }
@@ -369,6 +384,7 @@ impl MuseekApp {
             return;
         }
         match self.tab {
+            Tab::Player => self.tab_player(ui, s, t, snap, rect),
             Tab::Queue => self.tab_queue(ui, s, t, snap, rect),
             Tab::Lyrics => self.tab_lyrics(ui, s, t, snap, rect),
             Tab::Chat => self.tab_chat(ui, s, t, snap, rect),
@@ -388,7 +404,7 @@ impl MuseekApp {
         let msg = snap.toast.as_deref().unwrap_or(&snap.status);
         text_fit(&p, Pos2::new(rect.left() + 32.0, cy - 7.0), msg, 11.0, t.fg_faint, false, rect.width() - 150.0);
 
-        let label = if snap.update.is_some() { "Update available" } else { "Customize" };
+        let label = if snap.update.is_some() { "Update available" } else { "Settings" };
         let w = text_width(&p, label, 11.0, false);
         let link = Rect::from_center_size(Pos2::new(rect.right() - 30.0 - w / 2.0, cy), Vec2::new(w + 8.0, 20.0));
         let resp = ui.interact(link, ui.id().with("customize-link"), Sense::click());

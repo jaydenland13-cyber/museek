@@ -29,6 +29,12 @@ pub struct Settings {
     pub efficiency_mode: bool,
     pub always_on_top: bool,
     pub wheel_volume: bool,
+    pub spotify_in_app: bool,
+    pub spotify_embedded: bool,
+    pub spotify_engine: String,
+    pub native_consent: bool,
+    pub hide_in_fullscreen: bool,
+    pub show_visuals_tab: bool,
     // window
     pub overlay_width: i32,
     pub overlay_height: i32,
@@ -121,6 +127,12 @@ impl Default for Settings {
             efficiency_mode: true,
             always_on_top: true,
             wheel_volume: true,
+            spotify_in_app: true,
+            spotify_embedded: true,
+            spotify_engine: String::new(),
+            native_consent: false,
+            hide_in_fullscreen: false,
+            show_visuals_tab: false,
             overlay_width: 432,
             overlay_height: 690,
             overlay_x: 40,
@@ -144,12 +156,12 @@ impl Default for Settings {
             ambient_glow: true,
             ui_scale: 1.0,
             show_art: true,
-            show_album: true,
+            show_album: false,
             show_progress: true,
             show_controls: true,
             show_footer: true,
             show_tabs: true,
-            show_now_playing_label: true,
+            show_now_playing_label: false,
             show_artist_name: true,
             show_time_text: true,
             show_shuffle_button: true,
@@ -162,7 +174,7 @@ impl Default for Settings {
             show_sign_in_on_start: true,
             tour_done: false,
             last_update_check_ticks: 0,
-            settings_version: 5,
+            settings_version: 6,
             hotkeys: default_hotkeys(),
             extra: serde_json::Map::new(),
         }
@@ -197,6 +209,19 @@ impl Settings {
         self.gemini_api_key_protected = if key.trim().is_empty() { String::new() } else { sys::protect(key.trim()).unwrap_or_default() };
     }
 
+    /// How Spotify plays: "web" (official, in Museek's hidden engine / a browser tab), "remote" (another device) or
+    /// "native" (unofficial, only after the warning was accepted).
+    pub fn spotify_engine_kind(&self) -> &'static str {
+        match self.spotify_engine.as_str() {
+            "native" if self.native_consent && crate::native::AVAILABLE => "native",
+            "remote" => "remote",
+            "web" => "web",
+            _ => {
+                if self.spotify_in_app { "web" } else { "remote" }
+            }
+        }
+    }
+
     pub fn is_light(&self) -> bool {
         self.theme_mode.eq_ignore_ascii_case("light")
     }
@@ -220,6 +245,13 @@ fn load_from_disk() -> Settings {
             s.welcome_done = true;
         }
         s.settings_version = 5;
+    }
+    // v6: a calmer default layout (the song card without the label and the album line, no Visuals tab)
+    if s.settings_version < 6 {
+        s.show_now_playing_label = false;
+        s.show_album = false;
+        s.show_visuals_tab = false;
+        s.settings_version = 6;
     }
     s.ui_scale = s.ui_scale.clamp(0.7, 1.6);
     s.overlay_width = s.overlay_width.clamp(360, 4000);

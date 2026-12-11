@@ -4,7 +4,8 @@
 
 use base64::Engine;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 type Hwnd = isize;
 
@@ -16,6 +17,12 @@ extern "system" {
     fn SetWindowLongPtrW(hwnd: Hwnd, index: i32, value: isize) -> isize;
     fn SetForegroundWindow(hwnd: Hwnd) -> i32;
     fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
+    fn ReleaseCapture() -> i32;
+    fn SendMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize;
+    fn GetWindowRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
+    fn MonitorFromWindow(hwnd: Hwnd, flags: u32) -> isize;
+    fn GetMonitorInfoW(monitor: isize, info: *mut MonitorInfo) -> i32;
+    fn GetClassNameW(hwnd: Hwnd, buf: *mut u16, max: i32) -> i32;
     fn SetWinEventHook(
         min: u32,
         max: u32,
@@ -70,6 +77,23 @@ extern "system" {
 }
 
 #[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct Rect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[repr(C)]
+struct MonitorInfo {
+    cb: u32,
+    monitor: Rect,
+    work: Rect,
+    flags: u32,
+}
+
+#[repr(C)]
 struct DataBlob {
     cb: u32,
     pb: *mut u8,
@@ -82,6 +106,7 @@ struct PowerThrottling {
     state_mask: u32,
 }
 
+const WM_CANCELMODE: u32 = 0x001F;
 const SWP_NOSIZE: u32 = 0x1;
 const SWP_NOMOVE: u32 = 0x2;
 const SWP_NOZORDER: u32 = 0x4;
@@ -90,7 +115,6 @@ const SWP_FRAMECHANGED: u32 = 0x20;
 const HWND_TOPMOST: Hwnd = -1;
 const HWND_NOTOPMOST: Hwnd = -2;
 const GWL_EXSTYLE: i32 = -20;
-const WS_EX_TRANSPARENT: isize = 0x20;
 const WS_EX_TOOLWINDOW: isize = 0x80;
 const WS_EX_NOACTIVATE: isize = 0x0800_0000;
 const EVENT_SYSTEM_FOREGROUND: u32 = 3;
@@ -113,6 +137,10 @@ fn wide(s: &str) -> Vec<u16> {
 static TOPMOST_WANTED: AtomicBool = AtomicBool::new(true);
 static HOOK: AtomicIsize = AtomicIsize::new(0);
 static LOCKED: AtomicBool = AtomicBool::new(false);
+static FG_EPOCH: AtomicU64 = AtomicU64::new(0);
+static AUTO_HIDE: AtomicBool = AtomicBool::new(false);
+static AUTO_HIDDEN: AtomicBool = AtomicBool::new(false);
+static REPAINT: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 static HIDDEN: AtomicBool = AtomicBool::new(false);
 
 /// The overlay's native window, found by its (unique) title.
@@ -164,9 +192,13 @@ pub fn allow_focus(on: bool) {
     }
 }
 
-pub fn set_click_through(on: bool) {
-    LOCKED.store(on, Ordering::Relaxed);
-    set_ex_style(WS_EX_TRANSPARENT, on);
+/// The one place the "locked" state lives. `why` goes to the log so an unexpected lock can be traced.
+/// (The click-through itself is applied by the UI each frame through the window library, not by raw style flags.)
+pub fn set_locked(on: bool, why: &str) {
+    let before = LOCKED.swap(on, Ordering::Relaxed);
+    if before != on {
+        crate::util::log(format!("overlay {} - {why}", if on { "LOCKED" } else { "unlocked" }));
+    }
 }
 
 pub fn is_locked() -> bool {
@@ -191,9 +223,78 @@ pub fn set_visible(visible: bool) {
     }
 }
 
-unsafe extern "system" fn on_foreground(_h: isize, _event: u32, _hwnd: isize, _o: i32, _c: i32, _t: u32, _ti: u32) {
-    if TOPMOST_WANTED.load(Ordering::Relaxed) {
+/// Called whenever the UI should wake up (the UI registers `request_repaint` here).
+pub fn set_repaint_hook(f: Box<dyn Fn() + Send + Sync>) {
+    let _ = REPAINT.set(f);
+}
+
+/// Counts every change of the foreground window; the UI resets anything that might have been left half-done.
+pub fn fg_epoch() -> u64 {
+    FG_EPOCH.load(Ordering::Relaxed)
+}
+
+/// Hide the overlay while a full-screen app (a game, a video) is in front, show it again afterwards.
+pub fn set_hide_in_fullscreen(on: bool) {
+    AUTO_HIDE.store(on, Ordering::Relaxed);
+    if !on && AUTO_HIDDEN.swap(false, Ordering::Relaxed) {
+        set_visible(true);
+    }
+}
+
+fn class_name(h: Hwnd) -> String {
+    let mut buf = [0u16; 64];
+    let n = unsafe { GetClassNameW(h, buf.as_mut_ptr(), 64) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+/// Is `h` a window that covers its whole monitor (and isn't the desktop or taskbar)?
+fn is_fullscreen(h: Hwnd) -> bool {
+    if h == 0 || h == main_window() {
+        return false;
+    }
+    if matches!(class_name(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+        return false;
+    }
+    unsafe {
+        let mut r = Rect::default();
+        if GetWindowRect(h, &mut r) == 0 {
+            return false;
+        }
+        let mon = MonitorFromWindow(h, 2); // nearest monitor
+        let mut mi = MonitorInfo { cb: std::mem::size_of::<MonitorInfo>() as u32, monitor: Rect::default(), work: Rect::default(), flags: 0 };
+        if mon == 0 || GetMonitorInfoW(mon, &mut mi) == 0 {
+            return false;
+        }
+        r.left <= mi.monitor.left && r.top <= mi.monitor.top && r.right >= mi.monitor.right && r.bottom >= mi.monitor.bottom
+    }
+}
+
+unsafe extern "system" fn on_foreground(_h: isize, _event: u32, hwnd: isize, _o: i32, _c: i32, _t: u32, _ti: u32) {
+    FG_EPOCH.fetch_add(1, Ordering::Relaxed);
+    let me = main_window();
+    // Anything we were in the middle of (dragging, resizing, holding the mouse) is cancelled: when focus jumps to a game
+    // the mouse-up never reaches us, and the overlay would otherwise stay stuck in that state.
+    if me != 0 && hwnd != me {
+        ReleaseCapture();
+        SendMessageW(me, WM_CANCELMODE, 0, 0);
+    }
+    let full = is_fullscreen(hwnd);
+    if AUTO_HIDE.load(Ordering::Relaxed) {
+        if full {
+            if !HIDDEN.load(Ordering::Relaxed) {
+                AUTO_HIDDEN.store(true, Ordering::Relaxed);
+                set_visible(false);
+            }
+        } else if AUTO_HIDDEN.swap(false, Ordering::Relaxed) {
+            set_visible(true);
+        }
+    }
+    // re-assert "always on top", but don't fight a full-screen game for the top spot
+    if TOPMOST_WANTED.load(Ordering::Relaxed) && !full {
         set_topmost(true);
+    }
+    if let Some(f) = REPAINT.get() {
+        f();
     }
 }
 
