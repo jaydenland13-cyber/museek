@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 
 /// Set this to e.g. "https://api.github.com/repos/YOURNAME/Museek/releases/latest" before you publish.
-pub const DEFAULT_UPDATE_URL: &str = "https://api.github.com/repos/jaydenland13-cyber/museek/releases/latest";
+pub const DEFAULT_UPDATE_URL: &str = "https://api.github.com/repos/jaydenland13-cyber/museek-releases/releases/latest";
 
 #[derive(Clone, Debug)]
 pub struct UpdateInfo {

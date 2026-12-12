@@ -1,11 +1,15 @@
-# Push a tag like v1.7.1 and this builds Museek.exe and attaches it to a GitHub release (the in-app updater reads it).
+# Push a tag like v1.7.2 to this PRIVATE repo: it builds Museek.exe and publishes it as a release in the PUBLIC
+# "museek-releases" repo (which holds only the exe, no source). The in-app updater reads that public repo.
+#
+# One-time setup: create a fine-grained access token (only for museek-releases, permission "Contents: Read and write")
+# and save it in this repo as the secret RELEASES_TOKEN (Settings -> Secrets and variables -> Actions).
 # Needs Cargo.lock committed (the build uses --locked so it always uses the exact versions you tested).
 name: release
 on:
   push:
     tags: ["v*"]
 permissions:
-  contents: write
+  contents: read
 jobs:
   build:
     runs-on: windows-latest
@@ -17,4 +21,8 @@ jobs:
       - run: copy target\release\museek.exe Museek.exe
       - uses: softprops/action-gh-release@v2
         with:
+          repository: jaydenland13-cyber/museek-releases
+          token: ${{ secrets.RELEASES_TOKEN }}
+          tag_name: ${{ github.ref_name }}
+          name: Museek ${{ github.ref_name }}
           files: Museek.exe

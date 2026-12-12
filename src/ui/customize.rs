@@ -219,6 +219,7 @@ impl MuseekApp {
                 self.cz_panels(ui, s, t);
                 self.cz_appearance(ui, s, t);
                 self.cz_sound(ui, s, t, snap);
+                self.cz_voice(ctx, ui, s, t);
                 self.cz_access(ctx, ui, s, t);
                 self.cz_behaviour(ui, s, t);
                 self.cz_hotkeys(ui, s, t);
@@ -484,6 +485,24 @@ impl MuseekApp {
         self.open.insert("sound", open);
     }
 
+    fn cz_voice(&mut self, ctx: &Context, ui: &mut Ui, s: &mut Settings, t: &Theme) {
+        let mut open = self.is_open("voice");
+        card(ui, t, "Voice commands", &mut open, |ui| {
+            toggle_row(ui, t, "Voice commands", Some("Push to talk — nothing is recorded"), &mut s.voice_enabled);
+            let key = s.hotkeys.get("voice").map(|c| pretty_key(c)).unwrap_or_else(|| "(not set)".into());
+            hint(ui, t, &format!("Press {key}, then say a command."));
+            if pill_button(ui, t, "Try it now", false).clicked() && s.voice_enabled {
+                crate::voice::listen_once(self.tx.clone(), self.shared.clone(), ctx.clone(), self.store.clone());
+            }
+            ui.add_space(4.0);
+            for (say, what) in crate::voice::PHRASES {
+                ui.label(egui::RichText::new(format!("“{say}” — {what}")).size(10.5).color(t.fg_faint));
+            }
+            hint(ui, t, "If it says it can't listen, allow the microphone for desktop apps and turn on online speech recognition in Windows → Privacy & security.");
+        });
+        self.open.insert("voice", open);
+    }
+
     fn cz_access(&mut self, ctx: &Context, ui: &mut Ui, s: &mut Settings, t: &Theme) {
         let mut open = self.is_open("access");
         card(ui, t, "Accessibility", &mut open, |ui| {
@@ -513,6 +532,7 @@ impl MuseekApp {
             toggle_row(ui, t, "Scroll wheel changes volume", Some("Over the now-playing card"), &mut s.wheel_volume);
             toggle_row(ui, t, "Efficiency mode", Some("Lower priority + efficiency cores"), &mut s.efficiency_mode);
             toggle_row(ui, t, "Hide while a full-screen app is in front", Some("Games and full-screen videos"), &mut s.hide_in_fullscreen);
+            toggle_row(ui, t, "Ignore window hotkeys in full-screen games", Some("Stops stray key presses locking or hiding it; play / pause still work"), &mut s.ignore_ui_hotkeys_in_games);
             toggle_row(ui, t, "Hide when nothing is playing", None, &mut s.auto_hide_when_idle);
             let mut auto = sys::autostart_enabled();
             if toggle_row(ui, t, "Start with Windows", None, &mut auto) {
@@ -533,7 +553,7 @@ impl MuseekApp {
             let names = [
                 ("play_pause", "Play / pause"), ("next_track", "Next song"), ("previous_track", "Previous song"),
                 ("toggle_overlay", "Show / hide overlay"), ("toggle_chatbot", "Chat"), ("toggle_lyrics", "Lyrics"),
-                ("command_palette", "Command palette"), ("like_track", "Like song"), ("toggle_lock", "Lock"),
+                ("command_palette", "Command palette"), ("like_track", "Like song"), ("toggle_lock", "Lock"), ("voice", "Voice command"),
                 ("volume_up", "Volume up"), ("volume_down", "Volume down"),
             ];
             for (key, label) in names {

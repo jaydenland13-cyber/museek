@@ -20,6 +20,7 @@ mod sys;
 mod ui;
 mod updater;
 mod util;
+mod voice;
 mod winmedia;
 
 use eframe::egui;

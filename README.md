@@ -3,7 +3,7 @@
 A small glass music overlay for Windows: a floating, always-on-top player that follows what you listen to.
 Written in Rust.
 
-**Download:** grab `Museek.exe` from the [latest release](../../releases/latest) — no installer, nothing else needed.
+**Download:** grab `Museek.exe` from the [latest release](https://github.com/jaydenland13-cyber/museek-releases/releases/latest) — no installer, nothing else needed.
 (Windows will say "unknown publisher" the first time: *More info → Run anyway*.)
 
 ## What it plays
@@ -14,7 +14,7 @@ Written in Rust.
   search, liked songs and playlists, played inside Museek.
 
 ## Features
-Eight looks with live previews · synced lyrics · queue, shuffle, repeat · global hotkeys · tray icon ·
+Eight looks with live previews · voice commands (push to talk, Ctrl+Alt+V) · synced lyrics · queue, shuffle, repeat · global hotkeys · tray icon ·
 command palette (Ctrl+Alt+P) · lock/click-through · mini view · hide in full-screen games ·
 high-contrast, reduced motion and UI size options · in-app updates.
 

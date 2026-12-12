@@ -97,28 +97,28 @@ impl MuseekApp {
         let locked = sys::is_locked();
         self.draw_background(ui, t, full);
         self.draw_title(ctx, ui, s, t, lay.title, locked);
-        // while locked nothing below the title bar reacts to the mouse (even if click-through were to fail)
-        ui.add_enabled_ui(!locked, |ui| {
-            self.draw_now_playing(ctx, ui, s, t, snap, lay.np);
-            if let (Some(tabs), Some(content)) = (lay.tabs, lay.content) {
-                self.draw_tabs(ui, s, t, tabs);
-                self.draw_content(ctx, ui, s, t, snap, content);
-            }
-            if let Some(f) = lay.footer {
-                self.draw_footer(ui, s, t, snap, f);
-            }
-            self.handle_resize(ctx, ui, full, lay.auto_height.is_none());
-        });
+        self.draw_now_playing(ctx, ui, s, t, snap, lay.np);
+        if let (Some(tabs), Some(content)) = (lay.tabs, lay.content) {
+            self.draw_tabs(ui, s, t, tabs);
+            self.draw_content(ctx, ui, s, t, snap, content);
+        }
+        if let Some(f) = lay.footer {
+            self.draw_footer(ui, s, t, snap, f);
+        }
         if locked {
-            let p = ui.painter();
-            p.rect_filled(full, Rounding::same(t.radius), Color32::from_black_alpha(0x38));
+            // Click-through does the real work. This invisible shield is the safety net: nothing below the title bar reacts.
+            let below = Rect::from_min_max(Pos2::new(full.left(), lay.title.bottom()), full.right_bottom());
+            ui.interact(below, ui.id().with("lock-blocker"), Sense::click_and_drag());
+            // …and a small, quiet tip at the bottom (no dimming).
             let hk = s.hotkeys.get("toggle_lock").map(|c| pretty_key(c)).unwrap_or_else(|| "the lock hotkey".into());
-            let msg = format!("Locked  ·  press {hk} to unlock");
-            let w = text_width(p, &msg, 11.5, true) + 28.0;
-            let strip = Rect::from_center_size(Pos2::new(full.center().x, full.bottom() - 22.0), Vec2::new(w, 26.0));
-            p.rect_filled(strip, Rounding::same(13.0), Color32::from_rgba_unmultiplied(0, 0, 0, 0xCC));
-            p.rect_stroke(strip, Rounding::same(13.0), Stroke::new(1.0_f32, t.accent));
-            text(p, strip.center(), Align2::CENTER_CENTER, &msg, 11.5, Color32::WHITE, true);
+            let msg = format!("Locked · {hk} to unlock");
+            let p = ui.painter();
+            let w = text_width(p, &msg, 10.5, false) + 22.0;
+            let tip = Rect::from_center_size(Pos2::new(full.center().x, full.bottom() - 15.0), Vec2::new(w, 20.0));
+            p.rect_filled(tip, Rounding::same(10.0), Color32::from_rgba_unmultiplied(0, 0, 0, 0x9A));
+            text(p, tip.center(), Align2::CENTER_CENTER, &msg, 10.5, Color32::from_gray(0xE2), false);
+        } else {
+            self.handle_resize(ctx, ui, full, lay.auto_height.is_none());
         }
         self.draw_tour(ui, s, t, full);
         if self.pending_size.is_none() {

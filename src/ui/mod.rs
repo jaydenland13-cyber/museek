@@ -278,6 +278,11 @@ impl MuseekApp {
                 s.show_tabs = true;
                 self.tab = Tab::Customize;
             }
+            "mini_view" => s.compact_mode = true,
+            "full_view" => {
+                s.compact_mode = false;
+                s.show_tabs = true;
+            }
             "command_palette" => {
                 self.palette = if self.palette.is_some() { None } else { Some(palette::Palette::new()) };
             }
@@ -338,6 +343,11 @@ impl eframe::App for MuseekApp {
         if self.hide_applied != Some(s.hide_in_fullscreen) {
             sys::set_hide_in_fullscreen(s.hide_in_fullscreen);
             self.hide_applied = Some(s.hide_in_fullscreen);
+        }
+        // Windows minimised us (a game, Win+D…): bring the overlay back
+        if ctx.input(|i| i.viewport().minimized) == Some(true) && !sys::is_hidden() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            util::log("overlay was minimised - restoring it");
         }
         // click-through: always follows the single lock flag, whoever changed it (button, hotkey, tray, palette)
         let locked = sys::is_locked();
@@ -498,7 +508,22 @@ fn parse_hotkey(s: &str) -> Option<HotKey> {
 /// even while the overlay is hidden. The rest is queued for the UI thread.
 fn dispatch(name: &str, store: &Arc<Store>, shared: &SharedRef, tx: &Sender<Cmd>, ctx: &egui::Context) {
     let step = store.lock().volume_step as i32;
+    // Hotkeys that change Museek's own window are ignored while a full-screen game is in front, so a stray key combination
+    // in a game can't lock or hide the overlay. Play / pause / next / volume still work.
+    let window_action = matches!(name, "toggle_overlay" | "toggle_lock" | "toggle_chatbot" | "toggle_lyrics" | "command_palette");
+    if window_action {
+        if sys::fullscreen_in_front() && store.lock().ignore_ui_hotkeys_in_games {
+            util::log(format!("ignored hotkey \"{name}\" (a full-screen app is in front)"));
+            return;
+        }
+        util::log(format!("hotkey / tray action: {name}"));
+    }
     match name {
+        "voice" => {
+            if store.lock().voice_enabled {
+                crate::voice::listen_once(tx.clone(), shared.clone(), ctx.clone(), store.clone());
+            }
+        }
         "play_pause" => { let _ = tx.send(Cmd::PlayPause); }
         "next_track" => { let _ = tx.send(Cmd::Next); }
         "previous_track" => { let _ = tx.send(Cmd::Prev); }

@@ -34,6 +34,8 @@ pub struct Settings {
     pub spotify_engine: String,
     pub native_consent: bool,
     pub hide_in_fullscreen: bool,
+    pub ignore_ui_hotkeys_in_games: bool,
+    pub voice_enabled: bool,
     pub show_visuals_tab: bool,
     // window
     pub overlay_width: i32,
@@ -101,6 +103,7 @@ pub fn default_hotkeys() -> HashMap<String, String> {
         ("like_track", "ctrl+alt+u"),
         ("toggle_lyrics", "ctrl+alt+y"),
         ("command_palette", "ctrl+alt+p"),
+        ("voice", "ctrl+alt+v"),
     ]
     .iter()
     .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -132,6 +135,8 @@ impl Default for Settings {
             spotify_engine: String::new(),
             native_consent: false,
             hide_in_fullscreen: false,
+            ignore_ui_hotkeys_in_games: true,
+            voice_enabled: true,
             show_visuals_tab: false,
             overlay_width: 432,
             overlay_height: 690,

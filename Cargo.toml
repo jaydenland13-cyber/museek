@@ -1,6 +1,6 @@
 [package]
 name = "museek"
-version = "1.7.1"
+version = "1.8.0"
 edition = "2021"
 description = "Glass music overlay for Spotify and Apple Music (Rust port)"
 build = "build.rs"
@@ -49,6 +49,8 @@ features = [
     "Foundation_Collections",
     "Media",
     "Media_Control",
+    "Media_SpeechRecognition",
+    "Storage",
     "Storage_Streams",
 ]
 

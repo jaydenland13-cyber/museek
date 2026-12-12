@@ -18,6 +18,7 @@ extern "system" {
     fn SetForegroundWindow(hwnd: Hwnd) -> i32;
     fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
     fn ReleaseCapture() -> i32;
+    fn IsIconic(hwnd: Hwnd) -> i32;
     fn SendMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize;
     fn GetWindowRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
     fn MonitorFromWindow(hwnd: Hwnd, flags: u32) -> isize;
@@ -140,6 +141,7 @@ static LOCKED: AtomicBool = AtomicBool::new(false);
 static FG_EPOCH: AtomicU64 = AtomicU64::new(0);
 static AUTO_HIDE: AtomicBool = AtomicBool::new(false);
 static AUTO_HIDDEN: AtomicBool = AtomicBool::new(false);
+static FULL_FG: AtomicBool = AtomicBool::new(false);
 static REPAINT: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 static HIDDEN: AtomicBool = AtomicBool::new(false);
 
@@ -211,7 +213,10 @@ pub fn is_hidden() -> bool {
 
 /// Show / hide the overlay window natively (works even while the UI isn't repainting).
 pub fn set_visible(visible: bool) {
-    HIDDEN.store(!visible, Ordering::Relaxed);
+    let was_hidden = HIDDEN.swap(!visible, Ordering::Relaxed);
+    if was_hidden == visible {
+        crate::util::log(format!("overlay {}", if visible { "shown" } else { "hidden" }));
+    }
     let h = main_window();
     if h != 0 {
         unsafe {
@@ -229,6 +234,11 @@ pub fn set_repaint_hook(f: Box<dyn Fn() + Send + Sync>) {
 }
 
 /// Counts every change of the foreground window; the UI resets anything that might have been left half-done.
+/// Is a full-screen app (a game) the foreground window right now?
+pub fn fullscreen_in_front() -> bool {
+    FULL_FG.load(Ordering::Relaxed)
+}
+
 pub fn fg_epoch() -> u64 {
     FG_EPOCH.load(Ordering::Relaxed)
 }
@@ -279,6 +289,12 @@ unsafe extern "system" fn on_foreground(_h: isize, _event: u32, hwnd: isize, _o:
         SendMessageW(me, WM_CANCELMODE, 0, 0);
     }
     let full = is_fullscreen(hwnd);
+    FULL_FG.store(full, Ordering::Relaxed);
+    // Windows (or a game) sometimes minimises other windows; the overlay has no taskbar button to bring it back, so restore it
+    if me != 0 && !HIDDEN.load(Ordering::Relaxed) && IsIconic(me) != 0 {
+        ShowWindow(me, 4); // SW_SHOWNOACTIVATE
+        crate::util::log("overlay was minimised by Windows - restored it");
+    }
     if AUTO_HIDE.load(Ordering::Relaxed) {
         if full {
             if !HIDDEN.load(Ordering::Relaxed) {

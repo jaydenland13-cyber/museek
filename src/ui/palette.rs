@@ -46,6 +46,7 @@ pub enum Act {
     Ask(String),
     Volume(u32),
     Seek(u64),
+    Voice,
 }
 
 struct Item {
@@ -93,6 +94,7 @@ fn build_items(s: &Settings, snap: &Snap, query: &str) -> Vec<Item> {
     all.push(it("Music source: Spotify", "Source", "", Act::Source("spotify")));
     all.push(it("Music source: Built-in player", "Source", "local files own library", Act::Source("local")));
     all.push(it("Music source: Apple Music / Windows media", "Source", "apple itunes youtube", Act::Source("windows")));
+    all.push(it("Voice command (listen now)", "Tools", "speak talk microphone", Act::Voice));
     all.push(it("Replay the tour", "Tools", "help tutorial", Act::Tour));
     all.push(it("Check for updates", "Tools", "upgrade version", Act::CheckUpdate));
     all.push(it("Quit Museek", "App", "exit close", Act::Quit));
@@ -298,6 +300,7 @@ impl MuseekApp {
             }
             Act::Volume(v) => self.send(Cmd::SetVolume(v)),
             Act::Seek(ms) => self.send(Cmd::Seek(ms)),
+            Act::Voice => crate::voice::listen_once(self.tx.clone(), self.shared.clone(), ctx.clone(), self.store.clone()),
         }
         ctx.request_repaint();
     }
