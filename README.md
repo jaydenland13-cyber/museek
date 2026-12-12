@@ -14,7 +14,7 @@ Written in Rust.
   search, liked songs and playlists, played inside Museek.
 
 ## Features
-Eight looks with live previews · voice commands (push to talk, Ctrl+Alt+V) · synced lyrics · queue, shuffle, repeat · global hotkeys · tray icon ·
+Eight looks with live previews · volume boost to 200% in the built-in player · "What's new" after every update · voice commands (push to talk, Ctrl+Alt+V) · synced lyrics · queue, shuffle, repeat · global hotkeys · tray icon ·
 command palette (Ctrl+Alt+P) · lock/click-through · mini view · hide in full-screen games ·
 high-contrast, reduced motion and UI size options · in-app updates.
 

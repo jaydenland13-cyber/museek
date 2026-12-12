@@ -209,7 +209,8 @@ impl MuseekApp {
             let slot = Rect::from_min_size(Pos2::new(row.left() + 10.0, row.top() + 28.0), Vec2::new(row.width() - 20.0, 20.0));
             let (mut changed, mut done) = (false, false);
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(slot), |ui| {
-                let r = slider(ui, t, &mut v, 0.0, 100.0, slot.width());
+                let vmax = if s.music_source == "local" { 200.0 } else { 100.0 };
+                let r = slider(ui, t, &mut v, 0.0, vmax, slot.width());
                 changed = r.0;
                 done = r.1;
             });

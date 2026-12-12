@@ -1,13 +1,16 @@
 //! The audio engine: one thread owns the sound device and the current track. Commands come in over a channel; while a track
 //! is playing it wakes 4× a second to update the position and to notice when the song has ended. While paused or idle it
 //! sleeps completely (zero CPU).
+//!
+//! Volume: a perceptual curve (so the slider feels even) from 0 to 200 %. Above 100 % the sound is boosted and passed
+//! through a soft limiter, so loud songs get louder without harsh clipping.
 use crate::hub::Cmd;
 use crate::util;
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 use std::fs::File;
 use std::io::{BufReader, Cursor};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,6 +27,7 @@ pub enum AudioCmd {
     Resume,
     Stop,
     Seek(u64),
+    /// The final gain (use `gain_for`).
     Volume(f32),
 }
 
@@ -36,6 +40,68 @@ pub struct AudioState {
     pub no_device: AtomicBool,
 }
 
+/// Slider position (1.0 = 100 %, up to 2.0 = 200 %) → gain. Up to 100 % the curve is squared (quiet end gets fine control);
+/// above 100 % it adds up to +9.5 dB of boost.
+pub fn gain_for(fraction: f32) -> f32 {
+    let f = fraction.clamp(0.0, 2.0);
+    if f <= 1.0 { f * f } else { 1.0 + (f - 1.0) * 2.0 }
+}
+
+fn soft_clip(x: f32) -> f32 {
+    let a = x.abs();
+    if a <= 0.8 {
+        x
+    } else {
+        x.signum() * (0.8 + 0.2 * ((a - 0.8) / 0.2).tanh())
+    }
+}
+
+/// Applies the (smoothly changing) volume and, when boosting, a soft limiter.
+struct Boost<S: Source<Item = f32>> {
+    inner: S,
+    gain: Arc<AtomicU32>,
+    current: f32,
+}
+
+impl<S: Source<Item = f32>> Boost<S> {
+    fn new(inner: S, gain: Arc<AtomicU32>) -> Self {
+        let current = f32::from_bits(gain.load(Ordering::Relaxed));
+        Boost { inner, gain, current }
+    }
+}
+
+impl<S: Source<Item = f32>> Iterator for Boost<S> {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        let x = self.inner.next()?;
+        let target = f32::from_bits(self.gain.load(Ordering::Relaxed));
+        self.current += (target - self.current) * 0.0015; // glide to the new volume: no clicks when it changes
+        let y = x * self.current;
+        Some(if self.current > 1.0 { soft_clip(y) } else { y })
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+}
+
+impl<S: Source<Item = f32>> Source for Boost<S> {
+    fn current_frame_len(&self) -> Option<usize> {
+        self.inner.current_frame_len()
+    }
+    fn channels(&self) -> u16 {
+        self.inner.channels()
+    }
+    fn sample_rate(&self) -> u32 {
+        self.inner.sample_rate()
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        self.inner.total_duration()
+    }
+    fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
+        self.inner.try_seek(pos)
+    }
+}
+
 struct SharedBytes(Arc<Vec<u8>>);
 impl AsRef<[u8]> for SharedBytes {
     fn as_ref(&self) -> &[u8] {
@@ -43,30 +109,32 @@ impl AsRef<[u8]> for SharedBytes {
     }
 }
 
-fn make_sink(handle: &OutputStreamHandle, input: &AudioInput, volume: f32, skip_ms: u64) -> Result<(Sink, u64), String> {
+fn append_source<S>(sink: &Sink, source: S, gain: &Arc<AtomicU32>, skip_ms: u64)
+where
+    S: Source<Item = i16> + Send + 'static,
+{
+    let converted = source.convert_samples::<f32>();
+    if skip_ms > 0 {
+        sink.append(Boost::new(converted.skip_duration(Duration::from_millis(skip_ms)), gain.clone()));
+    } else {
+        sink.append(Boost::new(converted, gain.clone()));
+    }
+}
+
+fn make_sink(handle: &OutputStreamHandle, input: &AudioInput, gain: &Arc<AtomicU32>, skip_ms: u64) -> Result<(Sink, u64), String> {
     let sink = Sink::try_new(handle).map_err(|e| format!("audio device: {e}"))?;
-    sink.set_volume(volume);
-    let skip = Duration::from_millis(skip_ms);
     let duration_ms;
     match input {
         AudioInput::File(path) => {
             let file = File::open(path).map_err(|e| format!("can't open the file: {e}"))?;
             let dec = Decoder::new(BufReader::new(file)).map_err(|e| format!("can't play this file: {e}"))?;
             duration_ms = dec.total_duration().map_or(0, |d| d.as_millis() as u64);
-            if skip_ms > 0 {
-                sink.append(dec.skip_duration(skip));
-            } else {
-                sink.append(dec);
-            }
+            append_source(&sink, dec, gain, skip_ms);
         }
         AudioInput::Bytes(bytes) => {
             let dec = Decoder::new(Cursor::new(SharedBytes(bytes.clone()))).map_err(|e| format!("can't play this track: {e}"))?;
             duration_ms = dec.total_duration().map_or(0, |d| d.as_millis() as u64);
-            if skip_ms > 0 {
-                sink.append(dec.skip_duration(skip));
-            } else {
-                sink.append(dec);
-            }
+            append_source(&sink, dec, gain, skip_ms);
         }
     }
     Ok((sink, duration_ms))
@@ -88,9 +156,9 @@ pub fn spawn(hub: Sender<Cmd>) -> (Sender<AudioCmd>, Arc<AudioState>) {
                 return;
             }
         };
+        let gain = Arc::new(AtomicU32::new(gain_for(0.6).to_bits()));
         let mut sink: Option<Sink> = None;
         let mut input: Option<AudioInput> = None;
-        let mut volume = 1.0f32;
         let mut gen = 0u64;
         let mut offset_ms = 0u64;
         let mut ended_sent = true;
@@ -118,7 +186,7 @@ pub fn spawn(hub: Sender<Cmd>) -> (Sender<AudioCmd>, Arc<AudioState>) {
                         }
                         gen = g;
                         offset_ms = 0;
-                        match make_sink(&handle, &new_input, volume, 0) {
+                        match make_sink(&handle, &new_input, &gain, 0) {
                             Ok((s, dur)) => {
                                 s.play();
                                 sink = Some(s);
@@ -170,7 +238,7 @@ pub fn spawn(hub: Sender<Cmd>) -> (Sender<AudioCmd>, Arc<AudioState>) {
                             } else if let Some(inp) = &input {
                                 // this format can't seek in place: rebuild the sink and skip ahead (a moment of decoding)
                                 let was_playing = st.playing.load(Ordering::Relaxed);
-                                if let Ok((ns, _)) = make_sink(&handle, inp, volume, ms) {
+                                if let Ok((ns, _)) = make_sink(&handle, inp, &gain, ms) {
                                     if let Some(old) = sink.take() {
                                         old.stop();
                                     }
@@ -184,11 +252,8 @@ pub fn spawn(hub: Sender<Cmd>) -> (Sender<AudioCmd>, Arc<AudioState>) {
                             }
                         }
                     }
-                    AudioCmd::Volume(v) => {
-                        volume = v.clamp(0.0, 1.0);
-                        if let Some(s) = &sink {
-                            s.set_volume(volume);
-                        }
+                    AudioCmd::Volume(g) => {
+                        gain.store(g.clamp(0.0, 4.0).to_bits(), Ordering::Relaxed);
                     }
                 }
             }

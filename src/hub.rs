@@ -157,7 +157,7 @@ pub fn spawn(store: Arc<Store>, shared: SharedRef, ctx: egui::Context) -> Sender
             queue: local::PlayQueue::new(),
             current: None,
             art_pending: None,
-            volume: 0.8,
+            volume: 0.6,
             gen: 0,
             loading: false,
             finished: false,
@@ -178,6 +178,7 @@ pub fn spawn(store: Arc<Store>, shared: SharedRef, ctx: egui::Context) -> Sender
             nat_error: None,
             dl_agent: ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout_read(Duration::from_secs(45)).user_agent("Museek/1.4").build(),
         };
+        let _ = hub.audio_tx.send(audio::AudioCmd::Volume(audio::gain_for(hub.volume)));
         hub.local_publish_lists();
         hub.run(rx);
     });
@@ -494,8 +495,10 @@ impl Hub {
             Cmd::VolumeStep(delta) => {
                 if windows {
                     sys::press_volume(delta > 0, (delta.unsigned_abs() / 2).max(1));
+                    self.toast(if delta > 0 { "Volume up" } else { "Volume down" });
                 } else if let Some(v) = track.as_ref().and_then(|t| t.volume) {
                     let p = (v as i32 + delta).clamp(0, 100) as u32;
+                    self.toast(format!("Volume {p}%"));
                     let r = self.spotify.set_volume(p);
                     if let Some(t) = lock(&self.shared).track.as_mut() { t.volume = Some(p); }
                     self.report(r);
@@ -1271,22 +1274,21 @@ impl Hub {
                 None
             }
             Cmd::SetVolume(p) if local_src => {
-                self.volume = (p.min(100) as f32) / 100.0;
-                self.eng_volume(self.volume);
-                if let Some(t) = lock(&self.shared).track.as_mut() {
-                    t.volume = Some(p.min(100));
-                }
-                self.ctx.request_repaint();
-                None
-            }
-            Cmd::VolumeStep(delta) if local_src => {
-                let p = ((self.volume * 100.0).round() as i32 + delta).clamp(0, 100) as u32;
-                self.volume = p as f32 / 100.0;
-                self.eng_volume(self.volume);
+                let p = p.min(200);
+                self.eng_volume(p as f32 / 100.0);
                 if let Some(t) = lock(&self.shared).track.as_mut() {
                     t.volume = Some(p);
                 }
-                self.ctx.request_repaint();
+                self.toast(if p > 100 { format!("Volume {p}% (boost)") } else { format!("Volume {p}%") });
+                None
+            }
+            Cmd::VolumeStep(delta) if local_src => {
+                let p = ((self.volume * 100.0).round() as i32 + delta).clamp(0, 200) as u32;
+                self.eng_volume(p as f32 / 100.0);
+                if let Some(t) = lock(&self.shared).track.as_mut() {
+                    t.volume = Some(p);
+                }
+                self.toast(if p > 100 { format!("Volume {p}% (boost)") } else { format!("Volume {p}%") });
                 None
             }
             Cmd::ToggleShuffle if local_src => {
@@ -1626,11 +1628,12 @@ impl Hub {
         }
     }
 
+    /// `v`: 1.0 = 100 %, up to 2.0 = 200 % (the built-in player can boost; the native Spotify engine tops out at 100 %).
     fn eng_volume(&mut self, v: f32) {
-        self.volume = v;
-        let _ = self.audio_tx.send(audio::AudioCmd::Volume(v));
+        self.volume = v.clamp(0.0, 2.0);
+        let _ = self.audio_tx.send(audio::AudioCmd::Volume(audio::gain_for(self.volume)));
         if let Some(n) = &self.native {
-            n.send(NCmd::Volume(v));
+            n.send(NCmd::Volume(self.volume.min(1.0)));
         }
     }
 

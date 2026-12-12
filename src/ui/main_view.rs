@@ -121,6 +121,7 @@ impl MuseekApp {
             self.handle_resize(ctx, ui, full, lay.auto_height.is_none());
         }
         self.draw_tour(ui, s, t, full);
+        self.draw_whats_new(ui, s, t, full);
         if self.pending_size.is_none() {
             self.track_geometry(ctx, s, lay.auto_height.is_none());
         }
@@ -208,6 +209,11 @@ impl MuseekApp {
         let art_size = if t.compact { 64.0 } else { 84.0 };
         let info_h = if s.show_art { art_size } else { 62.0 };
         let track = snap.track.as_ref();
+        let empty_hint = match s.music_source.as_str() {
+            "local" => "Open the Player tab and pick a song",
+            "spotify" => "Open the Player tab and search for a song",
+            _ => "Play something in Apple Music or any player",
+        };
 
         // cover art
         let mut tx = left;
@@ -229,7 +235,7 @@ impl MuseekApp {
         let title_sz = if t.compact { 16.0 } else { 18.0 };
         let artist_sz = if t.compact { 12.5 } else { 13.5 };
         let show_pill = s.show_now_playing_label;
-        let show_artist = s.show_artist_name && track.map_or(false, |x| !x.artist.is_empty());
+        let show_artist = track.is_none() || (s.show_artist_name && track.map_or(false, |x| !x.artist.is_empty()));
         let show_album = s.show_album && track.map_or(false, |x| !x.album.is_empty());
         let block_h = (if show_pill { 21.0 } else { 0.0 }) + title_sz * 1.3 + (if show_artist { artist_sz * 1.35 } else { 0.0 }) + (if show_album { 17.0 } else { 0.0 });
         let mut ty = y + ((info_h - block_h) / 2.0).max(0.0);
@@ -246,14 +252,14 @@ impl MuseekApp {
         let title = track.map_or("Nothing playing", |x| x.title.as_str());
         text_fit(&p, Pos2::new(tx, ty), title, title_sz, t.fg, true, text_w);
         if s.show_like_button && snap.caps.like && track.is_some() {
-            let heart = icon_button(ui, t, "like", Pos2::new(right - 12.0, ty + title_sz * 0.65), 28.0, if snap.liked { Icon::HeartFill } else { Icon::Heart }, if snap.liked { t.pink } else { t.fg_dim });
+            let heart = icon_button(ui, t, "like", Pos2::new(right - 12.0, ty + title_sz * 0.65), 28.0, if snap.liked { Icon::HeartFill } else { Icon::Heart }, if snap.liked { t.pink } else { t.fg_dim }).on_hover_text(if snap.liked { "Remove from liked" } else { "Like" });
             if heart.clicked() {
                 self.send(Cmd::ToggleLike);
             }
         }
         ty += title_sz * 1.3;
         if show_artist {
-            text_fit(&p, Pos2::new(tx, ty), &track.map(|x| x.artist.clone()).unwrap_or_default(), artist_sz, t.fg_dim, false, text_w);
+            text_fit(&p, Pos2::new(tx, ty), &track.map(|x| x.artist.clone()).unwrap_or_else(|| empty_hint.to_string()), artist_sz, if track.is_some() { t.fg_dim } else { t.fg_faint }, false, text_w);
             ty += artist_sz * 1.35;
         }
         if show_album {
@@ -299,26 +305,26 @@ impl MuseekApp {
             let cy = y + 26.0;
             let cx = rect.center().x;
             let playing = track.map_or(false, |x| x.playing);
-            if icon_button(ui, t, "prev", Pos2::new(cx - 66.0, cy), 40.0, Icon::Prev, t.fg).clicked() {
+            if icon_button(ui, t, "prev", Pos2::new(cx - 66.0, cy), 40.0, Icon::Prev, t.fg).on_hover_text("Previous").clicked() {
                 self.send(Cmd::Prev);
             }
-            if play_button(ui, t, "play", Pos2::new(cx, cy), 52.0, playing).clicked() {
+            if play_button(ui, t, "play", Pos2::new(cx, cy), 52.0, playing).on_hover_text(if playing { "Pause" } else { "Play" }).clicked() {
                 self.send(Cmd::PlayPause);
             }
-            if icon_button(ui, t, "next", Pos2::new(cx + 66.0, cy), 40.0, Icon::Next, t.fg).clicked() {
+            if icon_button(ui, t, "next", Pos2::new(cx + 66.0, cy), 40.0, Icon::Next, t.fg).on_hover_text("Next").clicked() {
                 self.send(Cmd::Next);
             }
             if snap.caps.shuffle_repeat {
                 if s.show_shuffle_button {
                     let on = track.map_or(false, |x| x.shuffle);
-                    if icon_button(ui, t, "shuffle", Pos2::new(left + 14.0, cy), 32.0, Icon::Shuffle, if on { t.accent } else { t.fg_dim }).clicked() {
+                    if icon_button(ui, t, "shuffle", Pos2::new(left + 14.0, cy), 32.0, Icon::Shuffle, if on { t.accent } else { t.fg_dim }).on_hover_text("Shuffle").clicked() {
                         self.send(Cmd::ToggleShuffle);
                     }
                 }
                 if s.show_repeat_button {
                     let mode = track.map_or("off", |x| x.repeat.as_str());
                     let ic = if mode == "track" { Icon::RepeatOne } else { Icon::Repeat };
-                    if icon_button(ui, t, "repeat", Pos2::new(right - 14.0, cy), 32.0, ic, if mode != "off" { t.accent } else { t.fg_dim }).clicked() {
+                    if icon_button(ui, t, "repeat", Pos2::new(right - 14.0, cy), 32.0, ic, if mode != "off" { t.accent } else { t.fg_dim }).on_hover_text("Repeat").clicked() {
                         self.send(Cmd::CycleRepeat);
                     }
                 }
@@ -330,7 +336,6 @@ impl MuseekApp {
             let dy = ctx.input(|i| i.smooth_scroll_delta.y);
             if dy.abs() > 0.5 && self.last_wheel.elapsed() > Duration::from_millis(140) {
                 self.send(Cmd::VolumeStep(if dy > 0.0 { 5 } else { -5 }));
-                self.toast(if dy > 0.0 { "Volume up" } else { "Volume down" });
                 self.last_wheel = Instant::now();
             }
         }

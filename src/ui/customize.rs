@@ -462,7 +462,8 @@ impl MuseekApp {
             if snap.caps.volume {
                 let current = snap.track.as_ref().and_then(|x| x.volume).unwrap_or(50) as f32;
                 let mut v = self.vol_drag.unwrap_or(current);
-                let (changed, done) = slider_row(ui, t, "Volume", &mut v, 0.0, 100.0, &|x| format!("{}%", x as i32));
+                let max = if s.music_source == "local" { 200.0 } else { 100.0 };
+                let (changed, done) = slider_row(ui, t, "Volume", &mut v, 0.0, max, &|x| if x > 100.0 { format!("{}% boost", x as i32) } else { format!("{}%", x as i32) });
                 if changed {
                     self.vol_drag = Some(v);
                 }
@@ -590,6 +591,9 @@ impl MuseekApp {
                 }
             }
             ui.add_space(6.0);
+            if pill_button(ui, t, "What's new", false).clicked() {
+                self.whats_new = Some(super::whatsnew::latest(2));
+            }
             if pill_button(ui, t, "Replay the tour", false).clicked() {
                 self.tour = Some(0);
             }

@@ -10,6 +10,7 @@ pub mod spotify_view;
 pub mod tabs;
 pub mod theme;
 pub mod welcome;
+pub mod whatsnew;
 
 use crate::hub::Cmd;
 use crate::model::*;
@@ -116,6 +117,7 @@ pub struct MuseekApp {
     pub lock_applied: Option<bool>,
     pub fg_seen: u64,
     pub native_confirm: bool,
+    pub whats_new: Option<Vec<&'static whatsnew::Release>>,
     pub hide_applied: Option<bool>,
     pub player_view: u8,
     pub player_filter: String,
@@ -164,6 +166,18 @@ impl MuseekApp {
         crate::updater::cleanup_old();
 
         let s = store.lock().clone();
+        // after an update: show what changed (never on the very first run)
+        let current = crate::updater::current_version();
+        let mut whats_new = None;
+        if s.welcome_done && s.last_seen_version != current {
+            let list = whatsnew::since(&s.last_seen_version);
+            if list.is_empty() {
+                store.lock().last_seen_version = current.to_string();
+                store.save();
+            } else {
+                whats_new = Some(list);
+            }
+        }
         let mut app = MuseekApp {
             client_id_input: s.spotify_client_id.clone(),
             store,
@@ -201,6 +215,7 @@ impl MuseekApp {
             lock_applied: None,
             fg_seen: 0,
             native_confirm: false,
+            whats_new,
             hide_applied: None,
             player_view: 0,
             player_filter: String::new(),

@@ -135,9 +135,7 @@ impl MuseekApp {
                     s.music_source = if s.spotify_client_id.trim().is_empty() { "windows".into() } else { "spotify".into() };
                 }
                 s.welcome_done = true;
-                if !s.tour_done {
-                    self.tour = Some(0);
-                }
+                s.last_seen_version = crate::updater::current_version().to_string();
             }
             if s.music_source == "local" {
                 self.tab = Tab::Player;

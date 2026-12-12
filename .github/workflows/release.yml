@@ -1,28 +1,39 @@
-# Push a tag like v1.7.2 to this PRIVATE repo: it builds Museek.exe and publishes it as a release in the PUBLIC
-# "museek-releases" repo (which holds only the exe, no source). The in-app updater reads that public repo.
+# Push a tag like v1.8.1 and this builds Museek.exe and publishes it as a release.
 #
-# One-time setup: create a fine-grained access token (only for museek-releases, permission "Contents: Read and write")
-# and save it in this repo as the secret RELEASES_TOKEN (Settings -> Secrets and variables -> Actions).
+# - If the secret RELEASES_TOKEN exists, the release goes to the PUBLIC repo "museek-releases" (that repo holds only the exe,
+#   no source — the in-app updater reads it). Create a fine-grained token for that repo with "Contents: Read and write"
+#   and save it here as a repository secret named RELEASES_TOKEN.
+# - If it doesn't exist, the release is published in this repo instead (so the build never fails at the last step).
+#
 # Needs Cargo.lock committed (the build uses --locked so it always uses the exact versions you tested).
 name: release
 on:
   push:
     tags: ["v*"]
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      HAS_RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked
       - run: copy target\release\museek.exe Museek.exe
-      - uses: softprops/action-gh-release@v2
+      - name: Publish to the public releases repo
+        if: env.HAS_RELEASES_TOKEN == 'true'
+        uses: softprops/action-gh-release@v2
         with:
           repository: jaydenland13-cyber/museek-releases
           token: ${{ secrets.RELEASES_TOKEN }}
           tag_name: ${{ github.ref_name }}
           name: Museek ${{ github.ref_name }}
+          files: Museek.exe
+      - name: Publish to this repo (no RELEASES_TOKEN set)
+        if: env.HAS_RELEASES_TOKEN != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
           files: Museek.exe
