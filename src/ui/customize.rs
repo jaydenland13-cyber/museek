@@ -220,10 +220,11 @@ impl MuseekApp {
                 self.cz_appearance(ui, s, t);
                 self.cz_sound(ui, s, t, snap);
                 self.cz_voice(ctx, ui, s, t);
+                self.cz_discord(ui, s, t);
                 self.cz_access(ctx, ui, s, t);
                 self.cz_behaviour(ui, s, t);
                 self.cz_hotkeys(ui, s, t);
-                self.cz_updates(ui, s, t, snap);
+                self.cz_updates(ctx, ui, s, t, snap);
                 self.cz_reset(ui, s, t);
             });
         });
@@ -486,6 +487,21 @@ impl MuseekApp {
         self.open.insert("sound", open);
     }
 
+    fn cz_discord(&mut self, ui: &mut Ui, s: &mut Settings, t: &Theme) {
+        let mut open = self.is_open("discord");
+        card(ui, t, "Discord status", &mut open, |ui| {
+            toggle_row(ui, t, "Show what I'm listening to", Some("\"Listening to Museek\" on your Discord profile"), &mut s.discord_enabled);
+            toggle_row(ui, t, "Hide it while paused", None, &mut s.discord_hide_paused);
+            if crate::discord::DEFAULT_APP_ID.is_empty() {
+                hint(ui, t, "Discord application ID (create one free at discord.com/developers/applications):");
+                let r = ui.add(TextEdit::singleline(&mut s.discord_app_id).hint_text("Paste the Application ID").desired_width(f32::INFINITY).margin(Vec2::new(8.0, 6.0)));
+                self.focus_guard(&r, false);
+            }
+            hint(ui, t, "Needs the Discord app open on this PC. Anyone who can see your profile can see the song.");
+        });
+        self.open.insert("discord", open);
+    }
+
     fn cz_voice(&mut self, ctx: &Context, ui: &mut Ui, s: &mut Settings, t: &Theme) {
         let mut open = self.is_open("voice");
         card(ui, t, "Voice commands", &mut open, |ui| {
@@ -532,6 +548,7 @@ impl MuseekApp {
             toggle_row(ui, t, "Always on top", None, &mut s.always_on_top);
             toggle_row(ui, t, "Scroll wheel changes volume", Some("Over the now-playing card"), &mut s.wheel_volume);
             toggle_row(ui, t, "Efficiency mode", Some("Lower priority + efficiency cores"), &mut s.efficiency_mode);
+            toggle_row(ui, t, "Keyboard media keys", Some("Play / pause / next / previous keys. Restart Museek to apply"), &mut s.media_keys);
             toggle_row(ui, t, "Hide while a full-screen app is in front", Some("Games and full-screen videos"), &mut s.hide_in_fullscreen);
             toggle_row(ui, t, "Ignore window hotkeys in full-screen games", Some("Stops stray key presses locking or hiding it; play / pause still work"), &mut s.ignore_ui_hotkeys_in_games);
             toggle_row(ui, t, "Hide when nothing is playing", None, &mut s.auto_hide_when_idle);
@@ -573,7 +590,7 @@ impl MuseekApp {
         self.open.insert("hotkeys", open);
     }
 
-    fn cz_updates(&mut self, ui: &mut Ui, s: &mut Settings, t: &Theme, snap: &Snap) {
+    fn cz_updates(&mut self, ctx: &Context, ui: &mut Ui, s: &mut Settings, t: &Theme, snap: &Snap) {
         let mut open = self.is_open("updates");
         card(ui, t, "Updates & help", &mut open, |ui| {
             ui.label(egui::RichText::new(format!("Museek v{} (Rust)", updater::current_version())).size(12.0).color(t.fg_dim));
@@ -591,6 +608,10 @@ impl MuseekApp {
                 }
             }
             ui.add_space(6.0);
+            if pill_button(ui, t, "Copy diagnostics", false).clicked() {
+                ctx.copy_text(crate::diag::report(s));
+                self.toast("Diagnostics copied — paste them where you're asking for help");
+            }
             if pill_button(ui, t, "What's new", false).clicked() {
                 self.whats_new = Some(super::whatsnew::latest(2));
             }

@@ -5,6 +5,8 @@ mod art;
 mod audio;
 mod audius;
 mod chat;
+mod discord;
+mod diag;
 mod embedded;
 mod eq;
 mod hub;

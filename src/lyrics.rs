@@ -61,3 +61,33 @@ pub fn fetch(agent: &ureq::Agent, title: &str, artist: &str, duration_ms: u64) -
     let lines = parse_lrc(best?.1);
     if lines.is_empty() { None } else { Some(lines) }
 }
+
+fn cache_file(title: &str, artist: &str) -> std::path::PathBuf {
+    let key = format!("{}|{}", title.to_lowercase(), artist.to_lowercase());
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325; // FNV-1a
+    for b in key.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    crate::util::base_dir().join("lyrics-cache").join(format!("{h:016x}.json"))
+}
+
+/// Like `fetch`, but remembers found lyrics on disk so the next time they appear instantly and cost no network.
+pub fn fetch_cached(agent: &ureq::Agent, title: &str, artist: &str, duration_ms: u64) -> Option<Vec<(f64, String)>> {
+    let path = cache_file(title, artist);
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        if let Ok(lines) = serde_json::from_str::<Vec<(f64, String)>>(&text) {
+            if !lines.is_empty() {
+                return Some(lines);
+            }
+        }
+    }
+    let lines = fetch(agent, title, artist, duration_ms)?;
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(json) = serde_json::to_string(&lines) {
+        let _ = std::fs::write(&path, json);
+    }
+    Some(lines)
+}

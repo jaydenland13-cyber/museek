@@ -42,7 +42,7 @@ impl Welcome {
 }
 
 /// Rounded painted button; returns true when clicked.
-fn button(ui: &mut Ui, rect: Rect, label: &str, primary: bool, id: &str) -> bool {
+pub(super) fn button(ui: &mut Ui, rect: Rect, label: &str, primary: bool, id: &str) -> bool {
     let resp = ui.interact(rect, ui.id().with(id), Sense::click());
     let p = ui.painter();
     if primary {
@@ -73,7 +73,7 @@ fn paragraph(ui: &Ui, pos: Pos2, msg: &str, size: f32, color: Color32, width: f3
     h
 }
 
-fn brand(ui: &Ui, rect: Rect) {
+pub(super) fn brand(ui: &Ui, rect: Rect) {
     let p = ui.painter();
     gradient_rect_h(p, rect, Color32::from_rgb(0x5B, 0x21, 0xB6), Color32::from_rgb(0xBE, 0x18, 0x5D));
     let c = Pos2::new(rect.left() + 66.0, rect.top() + 72.0);
@@ -83,7 +83,7 @@ fn brand(ui: &Ui, rect: Rect) {
     text(p, Pos2::new(rect.left() + 34.0, rect.top() + 120.0), Align2::LEFT_TOP, "Museek", 34.0, Color32::WHITE, true);
     paragraph(ui, Pos2::new(rect.left() + 34.0, rect.top() + 166.0), "Your music, floating above everything.", 14.0, Color32::from_white_alpha(0xE0), 210.0);
     let mut y = rect.top() + 224.0;
-    for line in ["Spotify and Apple Music", "Lyrics, chat and voice-free control", "Eight looks, fully customizable", "Light on your PC — built in Rust"] {
+    for line in ["Spotify and Apple Music", "Lyrics, chat and voice commands", "Eight looks, fully customizable", "Light on your PC — built in Rust"] {
         text(p, Pos2::new(rect.left() + 34.0, y), Align2::LEFT_TOP, "✓", 13.0, Color32::WHITE, true);
         let h = paragraph(ui, Pos2::new(rect.left() + 54.0, y), line, 12.5, Color32::from_white_alpha(0xE6), 190.0);
         y += h + 12.0;

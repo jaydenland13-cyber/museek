@@ -1,10 +1,9 @@
-//! "What's new" — shown once after each update, listing what was added, improved and fixed.
+//! "What's new" — a welcome-style window shown once after each update, listing what was added, improved and fixed.
 //! Add a new `Release` at the TOP of RELEASES whenever you publish a version (the version number must match Cargo.toml).
-use super::draw::*;
-use super::theme::Theme;
+use super::draw::text;
 use super::MuseekApp;
 use crate::settings::Settings;
-use eframe::egui::{Align2, Color32, Pos2, Rect, RichText, Rounding, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2};
+use eframe::egui::{self, Align2, Color32, Context, Pos2, Rect, RichText, ScrollArea, Ui, UiBuilder, Vec2};
 
 pub struct Release {
     pub version: &'static str,
@@ -15,16 +14,31 @@ pub struct Release {
 
 pub static RELEASES: &[Release] = &[
     Release {
+        version: "1.10.0",
+        added: &[
+            "Discord status: show \"Listening to Museek\" and the song on your profile (off by default).",
+            "Keyboard media keys: play / pause, next and previous.",
+            "Drag music files or a whole folder onto the overlay to add them to your library.",
+            "A \"Copy diagnostics\" button in Settings, for quick help when something goes wrong.",
+            "This \"What's new\" window after every update.",
+        ],
+        improved: &[
+            "The Spotify engine now closes itself after 5 idle minutes to free memory, and restarts when you press play.",
+            "Lyrics are saved on your PC, so they appear instantly the next time and use no internet.",
+            "The built-in player re-opens the sound device after a pause or when you change headphones.",
+            "Messages float above the status bar instead of replacing it, and Settings shows a dot when an update is waiting.",
+        ],
+        fixed: &[],
+    },
+    Release {
         version: "1.9.0",
         added: &[
             "Volume boost: the built-in player now goes from 0 to 200%, with a soft limiter so loud songs stay clean.",
-            "This \"What's new\" screen after every update.",
             "Tooltips on the player buttons, and the volume percentage shows whenever you change it.",
         ],
         improved: &[
             "The volume slider now follows how hearing works, so the quiet end has fine control.",
-            "Quieter default volume.",
-            "Helpful hints in the song card when nothing is playing.",
+            "Quieter default volume, and helpful hints in the song card when nothing is playing.",
             "No intro tour at startup (you can replay it from Settings).",
         ],
         fixed: &["The built-in player was too loud and hard to adjust."],
@@ -36,18 +50,6 @@ pub static RELEASES: &[Release] = &[
         fixed: &[
             "The overlay is brought back if Windows minimises it.",
             "Window hotkeys are ignored while a full-screen game is in front, so stray keys can't lock or hide it.",
-        ],
-    },
-    Release {
-        version: "1.7.1",
-        added: &[
-            "Built-in player: your own music files plus free music from Audius.",
-            "Spotify can play inside Museek (Premium), and an optional, unofficial native Spotify player.",
-        ],
-        improved: &["A calmer layout: fewer tabs, a cleaner song card, and volume and sound presets in Settings."],
-        fixed: &[
-            "The overlay no longer gets stuck or frozen after switching to a game.",
-            "Starting the Spotify player no longer closes the app.",
         ],
     },
 ];
@@ -80,50 +82,63 @@ fn section(ui: &mut Ui, label: &str, color: Color32, items: &[&str]) {
     if items.is_empty() {
         return;
     }
-    ui.label(RichText::new(label).size(10.0).strong().color(color));
+    ui.label(RichText::new(label).size(10.5).strong().color(color));
     for it in items {
-        ui.label(RichText::new(format!("•  {it}")).size(12.0).color(Color32::from_gray(0xD0)));
+        ui.label(RichText::new(format!("•  {it}")).size(12.5).color(Color32::from_gray(0xD6)));
     }
-    ui.add_space(6.0);
+    ui.add_space(8.0);
 }
 
+const INK: Color32 = Color32::from_rgb(0x0F, 0x17, 0x2A);
+
 impl MuseekApp {
-    pub fn draw_whats_new(&mut self, ui: &mut Ui, s: &mut Settings, t: &Theme, full: Rect) {
+    /// Opens the "What's new" window (after the welcome screen, if that is showing too).
+    pub fn show_whats_new(&mut self, ctx: &Context, s: &mut Settings) {
+        if self.welcome.is_some() {
+            return;
+        }
         let list: Vec<&'static Release> = match &self.whats_new {
             Some(l) if !l.is_empty() => l.clone(),
             _ => return,
         };
-        ui.interact(full, ui.id().with("wn-block"), Sense::click_and_drag()); // nothing underneath reacts
-        let card = Rect::from_min_max(Pos2::new(full.left() + 16.0, full.top() + 44.0), Pos2::new(full.right() - 16.0, full.bottom() - 44.0));
-        {
-            let p = ui.painter();
-            p.rect_filled(full, Rounding::same(t.radius), Color32::from_black_alpha(0xD9));
-            p.rect_filled(card, Rounding::same(16.0), Color32::from_rgb(0x14, 0x1B, 0x2E));
-            p.rect_stroke(card, Rounding::same(16.0), Stroke::new(1.0_f32, t.accent));
-            text(p, Pos2::new(card.left() + 20.0, card.top() + 18.0), Align2::LEFT_TOP, &format!("What's new in {}", list[0].version), 19.0, Color32::WHITE, true);
+        let mut done = false;
+        let monitor = ctx.input(|i| i.viewport().monitor_size);
+        let mut vb = egui::ViewportBuilder::default().with_title("Museek — What's new").with_inner_size([820.0, 520.0]).with_resizable(false);
+        if let Some(m) = monitor {
+            vb = vb.with_position([(m.x - 820.0) / 2.0, (m.y - 520.0) / 2.0]);
         }
-        let inner = Rect::from_min_max(Pos2::new(card.left() + 20.0, card.top() + 54.0), Pos2::new(card.right() - 14.0, card.bottom() - 64.0));
-        ui.allocate_new_ui(UiBuilder::new().max_rect(inner), |ui| {
-            ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.set_width((inner.width() - 12.0).max(120.0));
-                for (i, rel) in list.iter().enumerate() {
-                    if list.len() > 1 {
-                        ui.label(RichText::new(format!("Version {}", rel.version)).size(12.5).strong().color(Color32::WHITE));
-                        ui.add_space(2.0);
-                    }
-                    section(ui, "NEW", Color32::from_rgb(0x34, 0xD3, 0x99), rel.added);
-                    section(ui, "IMPROVED", t.cyan, rel.improved);
-                    section(ui, "FIXED", t.pink, rel.fixed);
-                    if i + 1 < list.len() {
-                        ui.add_space(10.0);
-                    }
+        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("museek-whatsnew"), vb, |ctx, _class| {
+            egui::CentralPanel::default().frame(egui::Frame::none().fill(INK)).show(ctx, |ui| {
+                let full = ui.max_rect();
+                super::welcome::brand(ui, Rect::from_min_size(full.min, Vec2::new(280.0, full.height())));
+                let area = Rect::from_min_max(Pos2::new(full.left() + 320.0, full.top() + 34.0), Pos2::new(full.right() - 40.0, full.bottom() - 30.0));
+                text(ui.painter(), area.left_top(), Align2::LEFT_TOP, &format!("What's new in {}", list[0].version), 28.0, Color32::WHITE, true);
+                text(ui.painter(), area.left_top() + Vec2::new(0.0, 40.0), Align2::LEFT_TOP, "Here's what changed since you last opened Museek.", 13.0, Color32::from_gray(0xA8), false);
+                let inner = Rect::from_min_max(Pos2::new(area.left(), area.top() + 80.0), Pos2::new(area.right(), area.bottom() - 56.0));
+                ui.allocate_new_ui(UiBuilder::new().max_rect(inner), |ui| {
+                    ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        ui.set_width((inner.width() - 14.0).max(160.0));
+                        for (i, rel) in list.iter().enumerate() {
+                            if list.len() > 1 {
+                                ui.label(RichText::new(format!("Version {}", rel.version)).size(14.0).strong().color(Color32::WHITE));
+                                ui.add_space(4.0);
+                            }
+                            section(ui, "NEW", Color32::from_rgb(0x34, 0xD3, 0x99), rel.added);
+                            section(ui, "IMPROVED", Color32::from_rgb(0x06, 0xB6, 0xD4), rel.improved);
+                            section(ui, "FIXED", Color32::from_rgb(0xEC, 0x48, 0x99), rel.fixed);
+                            if i + 1 < list.len() {
+                                ui.add_space(12.0);
+                            }
+                        }
+                    });
+                });
+                if super::welcome::button(ui, Rect::from_min_size(Pos2::new(area.right() - 170.0, area.bottom() - 40.0), Vec2::new(170.0, 38.0)), "Let's go", true, "wn-go") {
+                    done = true;
                 }
             });
-        });
-        let btn = Rect::from_center_size(Pos2::new(card.center().x, card.bottom() - 32.0), Vec2::new(150.0, 34.0));
-        let mut done = false;
-        ui.allocate_new_ui(UiBuilder::new().max_rect(btn), |ui| {
-            done = pill_button(ui, t, "Got it", true).clicked();
+            if ctx.input(|i| i.viewport().close_requested()) {
+                done = true;
+            }
         });
         if done {
             s.last_seen_version = crate::updater::current_version().to_string();

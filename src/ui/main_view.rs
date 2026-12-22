@@ -99,11 +99,20 @@ impl MuseekApp {
         self.draw_title(ctx, ui, s, t, lay.title, locked);
         self.draw_now_playing(ctx, ui, s, t, snap, lay.np);
         if let (Some(tabs), Some(content)) = (lay.tabs, lay.content) {
-            self.draw_tabs(ui, s, t, tabs);
+            self.draw_tabs(ui, s, t, tabs, snap.update.is_some());
             self.draw_content(ctx, ui, s, t, snap, content);
         }
         if let Some(f) = lay.footer {
             self.draw_footer(ui, s, t, snap, f);
+        }
+        if let Some(msg) = &snap.toast {
+            let p = ui.painter();
+            let w = (text_width(p, msg, 11.5, true) + 28.0).min(full.width() - 40.0);
+            let y = full.bottom() - if lay.footer.is_some() { 30.0 } else { 0.0 } - 28.0 - if locked { 26.0 } else { 0.0 };
+            let pill = Rect::from_center_size(Pos2::new(full.center().x, y), Vec2::new(w, 26.0));
+            p.rect_filled(pill, Rounding::same(13.0), Color32::from_rgba_unmultiplied(0x14, 0x1B, 0x2E, 0xF2));
+            p.rect_stroke(pill, Rounding::same(13.0), Stroke::new(1.0_f32, t.accent));
+            text_fit(p, Pos2::new(pill.left() + 14.0, pill.center().y - 7.0), msg, 11.5, Color32::WHITE, true, w - 28.0);
         }
         if locked {
             // Click-through does the real work. This invisible shield is the safety net: nothing below the title bar reacts.
@@ -121,7 +130,12 @@ impl MuseekApp {
             self.handle_resize(ctx, ui, full, lay.auto_height.is_none());
         }
         self.draw_tour(ui, s, t, full);
-        self.draw_whats_new(ui, s, t, full);
+        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+            let p = ui.painter();
+            p.rect_filled(full, Rounding::same(t.radius), with_alpha(t.accent, 0x30));
+            p.rect_stroke(full.shrink(6.0), Rounding::same((t.radius - 4.0).max(4.0)), Stroke::new(2.0_f32, t.accent));
+            text(p, full.center(), Align2::CENTER_CENTER, "Drop music or a folder to add it", 14.0, Color32::WHITE, true);
+        }
         if self.pending_size.is_none() {
             self.track_geometry(ctx, s, lay.auto_height.is_none());
         }
@@ -342,7 +356,7 @@ impl MuseekApp {
     }
 
     // ================================================================================ tabs ====
-    fn draw_tabs(&mut self, ui: &mut Ui, s: &Settings, t: &Theme, rect: Rect) {
+    fn draw_tabs(&mut self, ui: &mut Ui, s: &Settings, t: &Theme, rect: Rect, update_waiting: bool) {
         let p = ui.painter().clone();
         p.rect_filled(rect, 0.0, t.title_bar);
         p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, Color32::from_white_alpha(0x1A)));
@@ -372,6 +386,10 @@ impl MuseekApp {
             let resp = ui.interact(r, ui.id().with(("tab", i)), Sense::click());
             let sel = self.tab == *tab;
             text(&p, r.center() - Vec2::new(0.0, 1.0), Align2::CENTER_CENTER, label, 11.5, if sel || resp.hovered() { t.fg } else { t.fg_faint }, sel);
+            if update_waiting && *tab == Tab::Customize {
+                let lw = text_width(&p, label, 11.5, sel);
+                p.circle_filled(Pos2::new(r.center().x + lw / 2.0 + 7.0, r.center().y - 6.0), 3.5, t.pink);
+            }
             if sel {
                 p.rect_filled(Rect::from_min_size(Pos2::new(r.left() + 8.0, r.bottom() - 2.0), Vec2::new(r.width() - 16.0, 2.0)), Rounding::same(1.0), t.accent);
             }
@@ -404,9 +422,9 @@ impl MuseekApp {
         p.rect_filled(rect, Rounding { nw: 0.0, ne: 0.0, sw: t.radius, se: t.radius }, t.footer);
         p.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0_f32, Color32::from_white_alpha(0x1A)));
         let cy = rect.center().y;
-        let dot = if snap.toast.is_some() { t.accent } else if snap.connected { Color32::from_rgb(0x34, 0xD3, 0x99) } else { Color32::from_rgb(0xF8, 0x71, 0x71) };
+        let dot = if snap.connected { Color32::from_rgb(0x34, 0xD3, 0x99) } else { Color32::from_rgb(0xF8, 0x71, 0x71) };
         p.circle_filled(Pos2::new(rect.left() + 20.0, cy), 4.0, dot);
-        let msg = snap.toast.as_deref().unwrap_or(&snap.status);
+        let msg = snap.status.as_str();
         text_fit(&p, Pos2::new(rect.left() + 32.0, cy - 7.0), msg, 11.0, t.fg_faint, false, rect.width() - 150.0);
 
         let label = if snap.update.is_some() { "Update available" } else { "Settings" };

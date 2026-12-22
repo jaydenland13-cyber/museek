@@ -14,3 +14,5 @@ crash_log.txt
 # updater leftovers
 *.old
 Museek.update.tmp
+lyrics-cache/
+voice-commands.grxml

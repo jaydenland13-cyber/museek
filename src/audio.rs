@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone)]
 pub enum AudioInput {
@@ -147,7 +147,7 @@ pub fn spawn(hub: Sender<Cmd>) -> (Sender<AudioCmd>, Arc<AudioState>) {
     let _ = std::thread::Builder::new().name("museek-audio".into()).spawn(move || {
         // the stream must be created (and dropped) on this thread
         let device = OutputStream::try_default();
-        let (_stream, handle) = match device {
+        let (mut stream_keep, mut handle) = match device {
             Ok(d) => d,
             Err(e) => {
                 util::log(format!("no audio output device: {e}"));
@@ -162,9 +162,13 @@ pub fn spawn(hub: Sender<Cmd>) -> (Sender<AudioCmd>, Arc<AudioState>) {
         let mut gen = 0u64;
         let mut offset_ms = 0u64;
         let mut ended_sent = true;
+        let mut last_active = Instant::now();
 
         loop {
             let playing = st.playing.load(Ordering::Relaxed);
+            if playing {
+                last_active = Instant::now();
+            }
             let cmd = if playing {
                 match rx.recv_timeout(Duration::from_millis(250)) {
                     Ok(c) => Some(c),
@@ -184,9 +188,25 @@ pub fn spawn(hub: Sender<Cmd>) -> (Sender<AudioCmd>, Arc<AudioState>) {
                         if let Some(s) = sink.take() {
                             s.stop();
                         }
+                        let _ = &stream_keep;
                         gen = g;
                         offset_ms = 0;
-                        match make_sink(&handle, &new_input, &gain, 0) {
+                        // After a long pause (headphones swapped, default device changed) or on any error, open the
+                        // current default output again, then retry once.
+                        let mut result = if !playing && last_active.elapsed() > Duration::from_secs(60) {
+                            Err("audio device: reopening".to_string())
+                        } else {
+                            make_sink(&handle, &new_input, &gain, 0)
+                        };
+                        if result.is_err() {
+                            if let Ok((fresh_stream, fresh_handle)) = OutputStream::try_default() {
+                                stream_keep = fresh_stream;
+                                handle = fresh_handle;
+                                result = make_sink(&handle, &new_input, &gain, 0);
+                            }
+                        }
+                        last_active = Instant::now();
+                        match result {
                             Ok((s, dur)) => {
                                 s.play();
                                 sink = Some(s);

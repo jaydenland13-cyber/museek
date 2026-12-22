@@ -6,7 +6,7 @@ use crate::settings::Store;
 use crate::spotify::{self, Spotify};
 use crate::winmedia::WinMedia;
 use crate::native::{self, NCmd, NativeEvent};
-use crate::{art, audio, audius, chat, embedded, eq, local, lyrics, spplayer, sys, updater, util};
+use crate::{art, audio, audius, chat, discord, embedded, eq, local, lyrics, spplayer, sys, updater, util};
 use std::collections::HashSet;
 use eframe::egui;
 use std::io::Read;
@@ -127,6 +127,12 @@ struct Hub {
     nat_loaded_at: Instant,
     nat_pending: Option<(u64, String)>,
     nat_error: Option<String>,
+    // Discord status + idle handling of the Spotify engine
+    discord: Option<discord::Discord>,
+    discord_app: String,
+    discord_last: Option<discord::Presence>,
+    sp_idle_since: Option<Instant>,
+    sp_idle_closed: bool,
 }
 
 pub fn spawn(store: Arc<Store>, shared: SharedRef, ctx: egui::Context) -> Sender<Cmd> {
@@ -176,6 +182,11 @@ pub fn spawn(store: Arc<Store>, shared: SharedRef, ctx: egui::Context) -> Sender
             nat_loaded_at: Instant::now(),
             nat_pending: None,
             nat_error: None,
+            discord: None,
+            discord_app: String::new(),
+            discord_last: None,
+            sp_idle_since: None,
+            sp_idle_closed: false,
             dl_agent: ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout_read(Duration::from_secs(45)).user_agent("Museek/1.4").build(),
         };
         let _ = hub.audio_tx.send(audio::AudioCmd::Volume(audio::gain_for(hub.volume)));
@@ -339,6 +350,7 @@ impl Hub {
         }
         self.next_poll = Instant::now() + Duration::from_millis(ms);
         self.ctx.request_repaint();
+        self.discord_tick();
     }
 
     fn poll_spotify(&mut self, fetch_queue: bool) {
@@ -764,7 +776,7 @@ impl Hub {
         lock(&self.shared).lyrics = Lyrics::Loading;
         let (agent, shared, ctx) = (self.agent.clone(), self.shared.clone(), self.ctx.clone());
         std::thread::spawn(move || {
-            let found = lyrics::fetch(&agent, &title, &artist, dur);
+            let found = lyrics::fetch_cached(&agent, &title, &artist, dur);
             let mut sh = lock(&shared);
             if sh.track.as_ref().map_or(false, |t| t.id == id) {
                 sh.lyrics = match found {
@@ -1457,6 +1469,9 @@ impl Hub {
         }
         self.sp_push_token();
         let ready = matches!(self.sp_host.as_ref().map(|h| h.status()), Some(spplayer::HostStatus::Ready));
+        if open_page {
+            self.sp_idle_closed = false;
+        }
         if open_page && !ready && self.sp_opened.map_or(true, |t| t.elapsed() > Duration::from_secs(20)) {
             let url = self.sp_host.as_ref().map(|h| h.url()).unwrap_or_default();
             let want_embedded = self.store.lock().spotify_embedded && !self.sp_embedded_failed;
@@ -1504,7 +1519,7 @@ impl Hub {
                 None => "idle".into(),
                 Some(spplayer::HostStatus::Starting) => "starting".into(),
                 Some(spplayer::HostStatus::Ready) => "ready".into(),
-                Some(spplayer::HostStatus::Lost) => "lost".into(),
+                Some(spplayer::HostStatus::Lost) => if self.sp_idle_closed { "idle".into() } else { "lost".into() },
                 Some(spplayer::HostStatus::Error(e)) => format!("error:{e}"),
             };
             // the built-in engine can't pass Spotify's DRM check (or never came up): use the browser instead
@@ -1522,6 +1537,19 @@ impl Hub {
                     self.sp_start_player(true);
                 }
             }
+        }
+        // Free the memory of the hidden engine after 5 idle minutes; it restarts by itself on the next play.
+        let playing_now = lock(&self.shared).track.as_ref().map_or(false, |t| t.playing);
+        if playing_now {
+            self.sp_idle_since = None;
+        } else if self.sp_idle_since.is_none() {
+            self.sp_idle_since = Some(Instant::now());
+        }
+        if self.sp_embedded.is_some() && state == "ready" && self.sp_idle_since.map_or(false, |t| t.elapsed() > Duration::from_secs(300)) {
+            util::log("closing the idle Spotify engine to free memory");
+            self.sp_embedded = None; // dropping it stops the helper process
+            self.sp_idle_closed = true;
+            self.sp_opened = None;
         }
         {
             let engine = if self.sp_embedded.is_some() && !self.sp_embedded_failed { "built-in" } else { "browser" };
@@ -1672,5 +1700,64 @@ impl Hub {
             }
         }
         self.next_poll = Instant::now();
+    }
+}
+
+
+// ================================================================================ Discord status ====
+impl Hub {
+    /// Keeps the Discord "Listening to Museek" status in step with what is playing (off unless enabled in Settings).
+    fn discord_tick(&mut self) {
+        let (enabled, hide_paused, custom_id) = {
+            let s = self.store.lock();
+            (s.discord_enabled, s.discord_hide_paused, s.discord_app_id.trim().to_string())
+        };
+        let app_id = if custom_id.is_empty() { discord::DEFAULT_APP_ID.to_string() } else { custom_id };
+        if !enabled || app_id.is_empty() {
+            self.discord = None; // dropping it clears the status
+            self.discord_last = None;
+            return;
+        }
+        if self.discord.is_none() || self.discord_app != app_id {
+            self.discord = Some(discord::Discord::start(app_id.clone()));
+            self.discord_app = app_id;
+            self.discord_last = None;
+        }
+        let wanted: Option<discord::Presence> = {
+            let sh = lock(&self.shared);
+            match &sh.track {
+                Some(t) if t.playing || !hide_paused => {
+                    let elapsed = (t.progress_ms / 1000) as i64 + if t.playing { sh.polled_at.elapsed().as_secs() as i64 } else { 0 };
+                    Some(discord::Presence {
+                        title: t.title.clone(),
+                        artist: t.artist.clone(),
+                        art_url: t.art_url.clone().filter(|u| u.starts_with("http")),
+                        start_unix: if t.playing { Some(util::now_unix() - elapsed) } else { None },
+                        paused: !t.playing,
+                    })
+                }
+                _ => None,
+            }
+        };
+        let changed = match (&wanted, &self.discord_last) {
+            (None, None) => false,
+            (Some(a), Some(b)) => {
+                a.title != b.title
+                    || a.artist != b.artist
+                    || a.paused != b.paused
+                    || a.art_url != b.art_url
+                    || (a.start_unix.unwrap_or(0) - b.start_unix.unwrap_or(0)).abs() > 3
+            }
+            _ => true,
+        };
+        if changed {
+            if let Some(d) = &self.discord {
+                match &wanted {
+                    Some(p) => d.set(p.clone()),
+                    None => d.clear(),
+                }
+            }
+            self.discord_last = wanted;
+        }
     }
 }

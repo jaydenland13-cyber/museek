@@ -404,6 +404,13 @@ impl eframe::App for MuseekApp {
             st.visuals.widgets.noninteractive.rounding = r;
         });
 
+        // music files / folders dropped onto the overlay go into the built-in library
+        let dropped: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        if !dropped.is_empty() {
+            self.send(Cmd::LocalAddPaths(dropped));
+            self.toast(if s.music_source == "local" { "Adding to your library…" } else { "Adding to your library — switch to the Built-in player to play it" });
+        }
+
         let snap = self.snapshot();
         {
             let mut sh = lock(&self.shared);
@@ -430,6 +437,7 @@ impl eframe::App for MuseekApp {
         // short-lived windows
         self.show_welcome(ctx, &mut s, &snap);
         self.show_palette(ctx, &mut s, &snap);
+        self.show_whats_new(ctx, &mut s);
 
         if s != orig {
             self.commit(&s);
@@ -583,6 +591,18 @@ fn setup_hotkeys(store: &Arc<Store>, shared: &SharedRef, tx: &Sender<Cmd>, ctx: 
                 map.insert(hk.id(), name.clone());
             }
             Err(e) => util::log(format!("could not register {combo}: {e}")),
+        }
+    }
+    // the keyboard's own play / pause / next / previous keys
+    if store.lock().media_keys {
+        for (code, name) in [(Code::MediaPlayPause, "play_pause"), (Code::MediaTrackNext, "next_track"), (Code::MediaTrackPrevious, "previous_track")] {
+            let hk = HotKey::new(None, code);
+            match manager.register(hk) {
+                Ok(()) => {
+                    map.insert(hk.id(), name.to_string());
+                }
+                Err(e) => util::log(format!("could not register the media key for {name}: {e}")),
+            }
         }
     }
     let (store, shared, tx, ctx) = (store.clone(), shared.clone(), tx.clone(), ctx.clone());
